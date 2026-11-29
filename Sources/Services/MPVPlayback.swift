@@ -224,6 +224,8 @@ final class MPVPlayback: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard owner.showStats else { return }
+                    var stats = stats
+                    stats.display = owner.surface.displayDiagnostics
                     owner.stats = stats
                 }
             }
@@ -312,6 +314,17 @@ final class MPVPlayback: ObservableObject {
             isActivePlayback = false
             updateIdleTimer()
             onFailure?(message)
+        case .outputColor(let primaries, let gamma):
+            guard !primaries.isEmpty || !gamma.isEmpty else { return }
+            let applied = surface.syncOutputColor(primaries: primaries, gamma: gamma, hdrEnabled: AppSettings.mpvHDROutput)
+            core.note("输出色彩 \(primaries) / \(gamma)\(applied.map { "，图层色彩空间设为 \($0)" } ?? "")；" + surface.displayDiagnostics)
+            // EDR 余量要等 HDR 画面真正显示出来才会变，过几秒再记一次
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let core = self.core else { return }
+                    core.note("3 秒后：" + self.surface.displayDiagnostics)
+                }
+            }
         }
         let buffering = waitingForPlayback || waitingForCache
         if buffering != isBuffering {
@@ -409,6 +422,75 @@ final class MPVSurfaceView: UIView {
         superview?.layoutIfNeeded()
     }
 
+    /// 自己设过的色彩空间（换回 SDR 片源时要撤掉）
+    private var assignedColorSpace: CFString?
+
+    /// 按 mpv 实际输出的色彩设置图层色彩空间。MoltenVK 只在 macOS 上设置 CAMetalLayer 的 colorspace /
+    /// wantsExtendedDynamicRangeContent，iOS 上不设的话，PQ 或线性数据会被当成 sRGB 显示（发灰、没有高亮）。
+    /// 返回设置的色彩空间名字（没改就是 nil）
+    @discardableResult
+    func syncOutputColor(primaries: String, gamma: String, hdrEnabled: Bool) -> String? {
+        let name = hdrEnabled ? Self.colorSpaceName(primaries: primaries, gamma: gamma) : nil
+        if #available(iOS 16.0, *), name != nil {
+            metalLayer.wantsExtendedDynamicRangeContent = true
+        }
+        guard name != assignedColorSpace else { return nil }
+        if let name {
+            metalLayer.colorspace = CGColorSpace(name: name)
+        } else if assignedColorSpace != nil {
+            metalLayer.colorspace = nil
+        }
+        assignedColorSpace = name
+        return name.map { $0 as String } ?? "默认"
+    }
+
+    private static func colorSpaceName(primaries: String, gamma: String) -> CFString? {
+        let wide = primaries == "bt.2020"
+        let p3 = primaries == "display-p3" || primaries == "dci-p3"
+        switch gamma {
+        case "pq":
+            if p3 { return CGColorSpace.displayP3_PQ }
+            return CGColorSpace.itur_2100_PQ
+        case "hlg":
+            if p3 { return CGColorSpace.displayP3_HLG }
+            return CGColorSpace.itur_2100_HLG
+        case "linear":
+            if wide { return CGColorSpace.extendedLinearITUR_2020 }
+            if p3 { return CGColorSpace.extendedLinearDisplayP3 }
+            return CGColorSpace.extendedLinearSRGB
+        default:
+            return nil
+        }
+    }
+
+    /// 图层和屏幕的 HDR 状态（播放信息、日志用）
+    var displayDiagnostics: String {
+        let format: String
+        switch metalLayer.pixelFormat {
+        case .bgra8Unorm: format = "bgra8"
+        case .bgra8Unorm_srgb: format = "bgra8_srgb"
+        case .rgba16Float: format = "rgba16f"
+        case .bgr10a2Unorm: format = "bgr10a2"
+        case .rgb10a2Unorm: format = "rgb10a2"
+        case .bgra10_xr: format = "bgra10_xr"
+        case .bgra10_xr_srgb: format = "bgra10_xr_srgb"
+        case .bgr10_xr: format = "bgr10_xr"
+        case .bgr10_xr_srgb: format = "bgr10_xr_srgb"
+        default: format = "\(metalLayer.pixelFormat.rawValue)"
+        }
+        let space = (metalLayer.colorspace?.name as String?)?.replacingOccurrences(of: "kCGColorSpace", with: "") ?? "未设置"
+        var parts = ["图层 \(format) / \(space)"]
+        if #available(iOS 16.0, *) {
+            let screen = window?.windowScene?.screen ?? UIScreen.main
+            parts.append("EDR \(metalLayer.wantsExtendedDynamicRangeContent ? "开" : "关")")
+            parts.append(String(format: "屏幕余量 %.1f / 最高 %.1f", screen.currentEDRHeadroom, screen.potentialEDRHeadroom))
+        } else {
+            parts.append("EDR 需要 iOS 16")
+        }
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { parts.append("低电量模式（会关掉 HDR）") }
+        return parts.joined(separator: "，")
+    }
+
     private func applySize() {
         bounds = CGRect(origin: .zero, size: renderSize)
         metalLayer.drawableSize = CGSize(width: renderSize.width * contentScaleFactor, height: renderSize.height * contentScaleFactor)
@@ -495,6 +577,11 @@ struct MPVStats: Sendable, Equatable {
     /// 实际输出到屏幕的色彩（pq 就是在输出 HDR，srgb / bt.1886 等是 SDR）
     var targetGamma = ""
     var targetPrimaries = ""
+    /// 图层像素格式 / 色彩空间 / EDR、屏幕 EDR 余量（主线程读）
+    var display = ""
+
+    /// pq / hlg 是 HDR；linear 是扩展线性（scRGB 一类），iOS 上 MoltenVK 只给这类 HDR 交换链，数值可以超过 1
+    static func isHDR(gamma: String) -> Bool { ["pq", "hlg", "linear"].contains(gamma) }
 
     var speedText: String { String(format: "%.1f MB/s", speed / 1_048_576) }
     /// 流畅播放需要的网速
@@ -508,9 +595,9 @@ struct MPVStats: Sendable, Equatable {
         var parts = ["网速 \(speedText)", "需要 \(neededText)", String(format: "缓冲 %.0f 秒", buffered), decoderText]
         if width > 0 { parts.append("\(codec.uppercased()) \(width)×\(height) \(pixelFormat)\(gamma == "pq" || gamma == "hlg" ? " HDR" : "")") }
         if !targetGamma.isEmpty {
-            let hdr = targetGamma == "pq" || targetGamma == "hlg"
-            parts.append("输出 \(targetPrimaries) / \(targetGamma)\(hdr ? "（HDR）" : "（SDR）")")
+            parts.append("输出 \(targetPrimaries) / \(targetGamma)\(Self.isHDR(gamma: targetGamma) ? "（HDR）" : "（SDR）")")
         }
+        if !display.isEmpty { parts.append(display) }
         parts.append(String(format: "帧率 %.2f / 屏幕 %.0f", fps, displayFPS))
         parts.append("丢帧 \(dropped) / 解码丢帧 \(decoderDropped)")
         parts.append(String(format: "音画差 %.3f 秒", avsync))
@@ -534,12 +621,15 @@ enum MPVUpdate: Sendable {
     case tracks([MPVPlayback.Track], [MPVPlayback.Track], Bool)
     case ended
     case failed(String)
+    /// 实际输出到屏幕的色彩（video-target-params 的 primaries / gamma）：交换链建好或换了以后会变
+    case outputColor(String, String)
 }
 
 /// libmpv 句柄：所有调用都在自己的串行队列上做，事件也在这个队列上读
 private final class MPVCore: @unchecked Sendable {
     private enum Observed: UInt64 {
         case time = 1, duration, pause, pausedForCache, cacheTime, speed, aspect, trackCount, audio, subtitle
+        case targetPrimaries, targetGamma
     }
 
     private static let defaultAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
@@ -562,6 +652,7 @@ private final class MPVCore: @unchecked Sendable {
     private var resynced = false
     private var lastUnderrunNote = Date.distantPast
     private var generation = 0
+    private var lastOutputColor = ""
     private static let preloadHook: UInt64 = 1000
 
     init?(layer: CAMetalLayer, sink: @escaping @Sendable (MPVUpdate) -> Void) {
@@ -646,6 +737,9 @@ private final class MPVCore: @unchecked Sendable {
         mpv_observe_property(created, Observed.trackCount.rawValue, "track-list/count", MPV_FORMAT_INT64)
         mpv_observe_property(created, Observed.audio.rawValue, "aid", MPV_FORMAT_STRING)
         mpv_observe_property(created, Observed.subtitle.rawValue, "sid", MPV_FORMAT_STRING)
+        // 输出色彩变了要同步到图层（MoltenVK 在 iOS 上不会替我们设置图层的色彩空间）
+        mpv_observe_property(created, Observed.targetPrimaries.rawValue, "video-target-params/primaries", MPV_FORMAT_STRING)
+        mpv_observe_property(created, Observed.targetGamma.rawValue, "video-target-params/gamma", MPV_FORMAT_STRING)
 
         // 回调在 mpv 的线程上，里面不能调 mpv 的接口：转到自己的队列去读事件
         mpv_set_wakeup_callback(created, { context in
@@ -719,6 +813,11 @@ private final class MPVCore: @unchecked Sendable {
         if #available(iOS 16.0, *) {
             layer.wantsExtendedDynamicRangeContent = enabled
         }
+    }
+
+    /// 主线程上的信息（图层状态等）也记进日志
+    func note(_ line: String) {
+        queue.async { [self] in appendLog(line) }
     }
 
     func readStats(_ completion: @escaping @Sendable (MPVStats) -> Void) {
@@ -887,6 +986,12 @@ private final class MPVCore: @unchecked Sendable {
             if let value = double() { sink(.aspect(value)) }
         case .trackCount, .audio, .subtitle:
             sendTracks()
+        case .targetPrimaries, .targetGamma:
+            let primaries = string("video-target-params/primaries") ?? ""
+            let gamma = string("video-target-params/gamma") ?? ""
+            guard "\(primaries)/\(gamma)" != lastOutputColor else { return }
+            lastOutputColor = "\(primaries)/\(gamma)"
+            sink(.outputColor(primaries, gamma))
         }
     }
 

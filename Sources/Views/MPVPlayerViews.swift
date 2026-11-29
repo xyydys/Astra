@@ -933,7 +933,10 @@ struct MPVControls: View {
                 Text("\(stats.codec.uppercased()) \(stats.width)×\(stats.height)\(stats.dropped > 0 ? " · 丢帧 \(stats.dropped)" : "")")
             }
             if !stats.gamma.isEmpty || !stats.targetGamma.isEmpty {
-                Text("片源 \(stats.gamma.isEmpty ? "?" : stats.gamma) → 输出 \(stats.targetGamma.isEmpty ? "?" : stats.targetGamma)\(stats.targetGamma == "pq" || stats.targetGamma == "hlg" ? "（HDR）" : "")")
+                Text("片源 \(stats.gamma.isEmpty ? "?" : stats.gamma) → 输出 \(stats.targetGamma.isEmpty ? "?" : stats.targetGamma)\(MPVStats.isHDR(gamma: stats.targetGamma) ? "（HDR）" : "")")
+            }
+            if !stats.display.isEmpty {
+                Text(stats.display)
             }
         }
         .font(.caption2.monospacedDigit())
