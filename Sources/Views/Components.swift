@@ -1,31 +1,40 @@
 import SwiftUI
 import WebKit
-import AVKit
 
 // MARK: - 导航
 
-extension View {
-    /// 各个 Tab 的 NavigationStack 共用的跳转目标
-    func appDestinations() -> some View {
-        self
-            .navigationDestination(for: BangumiSubject.self) { subject in
-                // 漫画、影视条目（负数 id）各走各的详情页
-                if subject.isNovel {
-                    NovelDetailView(subject: subject)
-                } else if subject.isComic {
-                    ComicDetailView(subject: subject)
-                } else if subject.isVideo {
-                    VideoDetailView(subject: subject)
-                } else {
-                    SubjectDetailView(subject: subject)
-                }
+/// 各个页面通用的跳转目标（iOS 15 没有 navigationDestination(for:)，链接直接带上目标页）
+struct AppDestination: View {
+    private enum Route {
+        case subject(BangumiSubject)
+        case play(PlayRequest)
+        case comicTag(String)
+    }
+
+    private let route: Route
+
+    init(_ subject: BangumiSubject) { route = .subject(subject) }
+    init(_ request: PlayRequest) { route = .play(request) }
+    init(_ tag: ComicTagRoute) { route = .comicTag(tag.keyword) }
+
+    var body: some View {
+        switch route {
+        case .subject(let subject):
+            // 漫画、影视条目（负数 id）各走各的详情页
+            if subject.isNovel {
+                NovelDetailView(subject: subject)
+            } else if subject.isComic {
+                ComicDetailView(subject: subject)
+            } else if subject.isVideo {
+                VideoDetailView(subject: subject)
+            } else {
+                SubjectDetailView(subject: subject)
             }
-            .navigationDestination(for: PlayRequest.self) { request in
-                PlayerScreen(request: request)
-            }
-            .navigationDestination(for: ComicTagRoute.self) { route in
-                ComicTagResultsView(keyword: route.keyword)
-            }
+        case .play(let request):
+            PlayerScreen(request: request)
+        case .comicTag(let keyword):
+            ComicTagResultsView(keyword: keyword)
+        }
     }
 }
 
@@ -54,7 +63,7 @@ struct PosterImage: View {
             if showsPlaceholder {
                 Rectangle().fill(Color.secondary.opacity(0.15))
                 if image == nil {
-                    Image(systemName: "photo")
+                    AstraIcon("photo", pointSize: 22)
                         .font(.title2)
                         .foregroundStyle(.tertiary)
                 }
@@ -105,13 +114,13 @@ struct PosterCard: View {
                             .font(.caption2.weight(.bold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .glassEffect(.regular, in: Capsule())
+                            .glass(in: Capsule())
                             .padding(6)
                     }
                 }
             Text(subject.title)
                 .font(.footnote.weight(.medium))
-                .lineLimit(2, reservesSpace: true)
+                .lineLimitReservingSpace(2)
                 .foregroundStyle(.primary)
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
@@ -166,7 +175,7 @@ struct TagChip: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .animation(.snappy, value: selected)
+        .animation(.snappyCompat, value: selected)
     }
 }
 
@@ -201,61 +210,4 @@ struct WebViewContainer: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView { webView }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
-}
-
-// MARK: - 播放器
-
-struct VideoPlayerView: UIViewControllerRepresentable {
-    let player: AVPlayer
-    var onFullscreenChange: (Bool) -> Void = { _ in }
-    var onPictureInPictureChange: (Bool) -> Void = { _ in }
-
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
-
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
-        controller.player = player
-        controller.allowsPictureInPicturePlayback = true
-        controller.canStartPictureInPictureAutomaticallyFromInline = true
-        controller.videoGravity = .resizeAspect
-        controller.delegate = context.coordinator
-        return controller
-    }
-
-    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
-        context.coordinator.parent = self
-        if controller.player !== player { controller.player = player }
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
-        var parent: VideoPlayerView
-
-        init(parent: VideoPlayerView) { self.parent = parent }
-
-        func playerViewController(
-            _ playerViewController: AVPlayerViewController,
-            willBeginFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
-        ) {
-            parent.onFullscreenChange(true)
-        }
-
-        func playerViewController(
-            _ playerViewController: AVPlayerViewController,
-            willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
-        ) {
-            let callback = parent.onFullscreenChange
-            _ = coordinator.animate(alongsideTransition: nil) { context in
-                if !context.isCancelled { callback(false) }
-            }
-        }
-
-        func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
-            parent.onPictureInPictureChange(true)
-        }
-
-        func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
-            parent.onPictureInPictureChange(false)
-        }
-    }
 }

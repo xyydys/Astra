@@ -1,11 +1,9 @@
 import SwiftUI
-import SwiftData
 
 struct PlayerScreen: View {
     let request: PlayRequest
 
-    @Environment(RuleStore.self) private var ruleStore
-    @Environment(\.modelContext) private var modelContext
+    @EnvironmentObject private var ruleStore: RuleStore
     @Environment(\.scenePhase) private var scenePhase
     @State private var model: PlayerModel?
 
@@ -19,28 +17,27 @@ struct PlayerScreen: View {
         }
         .navigationTitle(request.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
+        .tabBarHiddenCompat()
         .task {
             if model == nil {
                 let created = PlayerModel(request: request, rule: request.isCMS ? nil : ruleStore.rule(named: request.ruleName))
-                created.modelContext = modelContext
                 model = created
                 created.start()
             }
         }
         .onDisappear {
-            // 全屏和画中画也会触发 onDisappear，这两种情况继续播放
-            guard let model, !model.isFullscreen, !model.isPictureInPicture else { return }
+            // 打开播放器全屏时继续播放
+            guard let model, !model.isMPVFullscreen else { return }
             model.teardown()
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChangeCompat(of: scenePhase) { _, phase in
             if phase != .active { model?.saveProgress() }
         }
     }
 }
 
 private struct PlayerContent: View {
-    @Bindable var model: PlayerModel
+    @ObservedObject var model: PlayerModel
     @State private var copiedLog = false
     /// 选集列表倒序（记住上次的选择）
     @AppStorage("episodeListReversed") private var episodesReversed = false
@@ -73,12 +70,14 @@ private struct PlayerContent: View {
     private var videoArea: some View {
         ZStack {
             Color.black
-            VideoPlayerView(
-                player: model.player,
-                onFullscreenChange: { model.isFullscreen = $0 },
-                onPictureInPictureChange: { model.isPictureInPicture = $0 }
-            )
+            Group {
+                MPVVideoHost(surface: model.mpv.surface, host: .embedded)
+                if !model.isMPVFullscreen {
+                    MPVControls(mpv: model.mpv, isFullscreen: false) { model.setMPVFullscreen(true) }
+                }
+            }
             .opacity(model.phase == .ready ? 1 : 0)
+            .allowsHitTesting(model.phase == .ready)
 
             switch model.phase {
             case .loadingChapters:
@@ -107,7 +106,7 @@ private struct PlayerContent: View {
 
     private func failure(_ message: String) -> some View {
         VStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            AstraIcon("exclamationmark.triangle.fill", pointSize: 22)
                 .font(.title2)
                 .foregroundStyle(.yellow)
             Text(message)
@@ -115,15 +114,15 @@ private struct PlayerContent: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white)
                 .padding(.horizontal, 24)
-            GlassEffectContainer(spacing: 10) {
+            GlassGroup(spacing: 10) {
                 HStack(spacing: 10) {
-                    Button("重试", systemImage: "arrow.clockwise") { model.retry() }
-                        .buttonStyle(.glassProminent)
-                    Button(copiedLog ? "已复制" : "复制日志", systemImage: "doc.on.doc") {
+                    Button("重试", icon: "arrow.clockwise") { model.retry() }
+                        .glassProminentButtonStyle()
+                    Button(copiedLog ? "已复制" : "复制日志", icon: "doc.on.doc") {
                         UIPasteboard.general.string = model.debugLog
                         copiedLog = true
                     }
-                    .buttonStyle(.glass)
+                    .glassButtonStyle()
                 }
             }
         }
@@ -141,15 +140,25 @@ private struct PlayerContent: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             if model.adSegmentsRemoved > 0 {
-                Label("已跳过 \(model.adSegmentsRemoved) 个广告片段", systemImage: "eye.slash")
+                AstraLabel("已跳过 \(model.adSegmentsRemoved) 个广告片段", systemImage: "eye.slash")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if model.hasNextEpisode, model.phase == .ready {
-                Button("下一集", systemImage: "forward.end.fill") { model.playNext() }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-                    .padding(.top, 6)
+            if model.phase == .ready {
+                HStack(spacing: 10) {
+                    if model.hasNextEpisode {
+                        Button("下一集", icon: "forward.end.fill") { model.playNext() }
+                            .glassButtonStyle()
+                    }
+                    // 播放卡顿时也能复制日志（里面有网速、码率和解码方式）
+                    Button(copiedLog ? "已复制" : "日志", icon: "doc.on.doc") {
+                        UIPasteboard.general.string = model.debugLog
+                        copiedLog = true
+                    }
+                    .glassButtonStyle()
+                }
+                .controlSize(.small)
+                .padding(.top, 6)
             }
         }
     }
@@ -175,12 +184,12 @@ private struct PlayerContent: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button {
-                        withAnimation(.snappy) { episodesReversed.toggle() }
+                        withAnimation(.snappyCompat) { episodesReversed.toggle() }
                     } label: {
-                        Label(episodesReversed ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
+                        AstraLabel(episodesReversed ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
                             .font(.subheadline)
                     }
-                    .buttonStyle(.glass)
+                    .glassButtonStyle()
                     .controlSize(.small)
                     .accessibilityHint("切换选集列表的排列顺序")
                 }

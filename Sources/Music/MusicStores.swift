@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 
 private func musicDirectory(_ name: String? = nil) -> URL {
     var dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -21,20 +20,22 @@ struct LXSourceEntry: Codable, Identifiable, Hashable {
     var platformNames: String {
         MusicPlatform.allCases.filter { sources[$0.rawValue] != nil }.map(\.short).joined(separator: " · ")
     }
+
+    /// 从网址导入的（可以重新下载更新）
+    var isRemote: Bool { origin.lowercased().hasPrefix("http") }
 }
 
-@Observable
 @MainActor
-final class LXSourceStore {
+final class LXSourceStore: ObservableObject {
     static let shared = LXSourceStore()
     static let qualityKey = "musicQuality"
 
-    private(set) var entries: [LXSourceEntry] = []
-    private(set) var activeID: String?
-    private(set) var state: String = ""
-    @ObservationIgnored private var runtime: LXSourceRuntime?
-    @ObservationIgnored private var runtimeID: String?
-    @ObservationIgnored private var starting: Task<LXSourceRuntime, Error>?
+    @Published private(set) var entries: [LXSourceEntry] = []
+    @Published private(set) var activeID: String?
+    @Published private(set) var state: String = ""
+    private var runtime: LXSourceRuntime?
+    private var runtimeID: String?
+    private var starting: Task<LXSourceRuntime, Error>?
 
     private static var listURL: URL { musicDirectory().appendingPathComponent("lx-sources.json") }
     private static func scriptURL(_ id: String) -> URL { musicDirectory("sources").appendingPathComponent(id + ".js") }
@@ -73,7 +74,7 @@ final class LXSourceStore {
     /// 导入脚本：先跑一遍，能初始化才算成功
     @discardableResult
     func importScript(_ script: String, origin: String = "") async throws -> LXSourceEntry {
-        let text = script.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = script.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
         guard text.contains("lx") else { throw MusicError.message("这不是洛雪音乐的自定义音源脚本") }
         let runtime = LXSourceRuntime(script: text)
         let sources = try await runtime.start()
@@ -194,13 +195,12 @@ final class LXSourceStore {
 
 // MARK: - 收藏和播放历史（只给音乐用，不进底栏的收藏 / 历史）
 
-@Observable
 @MainActor
-final class MusicLibrary {
+final class MusicLibrary: ObservableObject {
     static let shared = MusicLibrary()
 
-    private(set) var favorites: [MusicTrack] = []
-    private(set) var history: [MusicTrack] = []
+    @Published private(set) var favorites: [MusicTrack] = []
+    @Published private(set) var history: [MusicTrack] = []
 
     private struct Snapshot: Codable {
         var favorites: [MusicTrack]
@@ -237,15 +237,30 @@ final class MusicLibrary {
     func toggleFavorite(_ track: MusicTrack) {
         if let index = favorites.firstIndex(where: { $0.id == track.id }) {
             favorites.remove(at: index)
+            NeteaseAccount.shared.mirror(track, liked: false)
         } else {
             favorites.insert(track, at: 0)
+            NeteaseAccount.shared.mirror(track, liked: true)
         }
         save()
     }
 
     func removeFavorites(at offsets: IndexSet) {
+        for index in offsets where favorites.indices.contains(index) {
+            NeteaseAccount.shared.mirror(favorites[index], liked: false)
+        }
         favorites.remove(atOffsets: offsets)
         save()
+    }
+
+    /// 从账号同步来的歌：只补本地没有的，按原来的顺序接在最后。返回新加的数量
+    func mergeFavorites(_ tracks: [MusicTrack]) -> Int {
+        var existing = Set(favorites.map(\.id))
+        let fresh = tracks.filter { existing.insert($0.id).inserted }
+        guard !fresh.isEmpty else { return 0 }
+        favorites += fresh
+        save()
+        return fresh.count
     }
 
     func recordPlay(_ track: MusicTrack) {

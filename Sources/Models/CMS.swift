@@ -242,13 +242,17 @@ enum CMSClient {
     static func isDirectMedia(_ url: String) -> Bool {
         let lower = url.lowercased()
         return lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".mov") || lower.contains(".m4v")
+            || MPVFormats.isMPVMedia(url)
     }
 
     // MARK: 过滤
 
     /// 去掉空白、标点和符号并转小写，「摔跤吧！爸爸」和「摔跤吧!爸爸」视为相同
+    /// 片名比较时去掉的字符（空白、标点、符号）。只建一次：搜索结果排序时每秒要规整上千次片名
+    private static let titleDropSet = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters).union(.symbols)
+
     static func normalizeTitle(_ s: String) -> String {
-        let drop = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters).union(.symbols)
+        let drop = titleDropSet
         return String(String.UnicodeScalarView(s.lowercased().unicodeScalars.filter { !drop.contains($0) }))
     }
 
@@ -541,6 +545,10 @@ enum AppSettings {
     static let filterAdultKey = "filterAdultContent"
     static let hlsAdFilterKey = "hlsAdFilter"
     static let contentModeKey = "contentMode"
+    static let defaultPlaybackSpeedKey = "mpvDefaultSpeed"
+    /// 实验：mpv 输出真 HDR（EDR 图层 + PQ 交换链），关掉就是色调映射成 SDR
+    static let mpvHDROutputKey = "mpvHDROutputExperimental"
+    static var mpvHDROutput: Bool { UserDefaults.standard.bool(forKey: mpvHDROutputKey) }
 
     static var filterAdult: Bool {
         UserDefaults.standard.object(forKey: filterAdultKey) as? Bool ?? true
@@ -548,5 +556,11 @@ enum AppSettings {
 
     static var hlsAdFilter: Bool {
         UserDefaults.standard.object(forKey: hlsAdFilterKey) as? Bool ?? true
+    }
+
+    static var defaultPlaybackSpeed: Double {
+        let value = UserDefaults.standard.double(forKey: defaultPlaybackSpeedKey)
+        guard value >= 0.5, value <= 3.0 else { return 1.0 }
+        return value
     }
 }

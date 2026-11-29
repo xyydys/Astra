@@ -1,6 +1,6 @@
-import SwiftData
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// 打开阅读器需要的信息
 struct NovelReadRequest: Identifiable {
@@ -15,38 +15,62 @@ struct NovelReadRequest: Identifiable {
 
 // MARK: - 阅读器数据
 
-@Observable
 @MainActor
-final class NovelReaderModel {
+final class NovelReaderModel: ObservableObject {
     let subjectID: Int
     let book: NovelBook
     let chapters: [NovelChapter]
     private let source: BookSource?
 
-    private(set) var settings: ReaderSettings
-    var systemDark = false {
+    @Published private(set) var settings: ReaderSettings
+    @Published var systemDark = false {
         didSet { if oldValue != systemDark, settings.followSystemDark { relayout() } }
     }
-    var showsMenu = false
+    @Published var showsMenu = false
+    /// 音量键等外部触发的翻页，翻页控件看到 id 变了就翻一页
+    @Published private(set) var turnRequest = TurnRequest()
 
-    private(set) var metrics = ReaderPaginator.Metrics(size: .zero, insets: .zero)
-    private(set) var position: ReaderPosition
+    struct TurnRequest: Equatable {
+        var id = 0
+        var forward = true
+    }
+
+    enum TapAction {
+        case previous, next, menu
+    }
+
+    func requestTurn(forward: Bool) {
+        turnRequest = TurnRequest(id: turnRequest.id + 1, forward: forward)
+    }
+
+    /// 点按位置（页面宽度的比例）对应的动作：两侧 30% 按设置翻页，中间呼出菜单
+    func tapAction(x: CGFloat) -> TapAction {
+        let side: TapAction? = x < 0.3 ? .previous : x > 0.7 ? .next : nil
+        switch (settings.tapMode, side) {
+        case (.sides, let action?): return action
+        case (.forward, _?): return .next
+        default: return .menu
+        }
+    }
+
+    @Published private(set) var metrics = ReaderPaginator.Metrics(size: .zero, insets: .zero)
+    @Published private(set) var position: ReaderPosition
     /// 设置变化后重排版、跳章时加 1：翻页控件整页重建
-    private(set) var revision = 0
+    @Published private(set) var revision = 0
     /// 有章节加载完时加 1：当前是占位页的话换成正文
-    private(set) var contentRevision = 0
-    private(set) var loading: Set<Int> = []
-    private(set) var errors: [Int: String] = [:]
+    @Published private(set) var contentRevision = 0
+    @Published private(set) var loading: Set<Int> = []
+    @Published private(set) var errors: [Int: String] = [:]
     /// 滚动模式下已经接上的章节
-    private(set) var scrollChapters: [Int] = []
+    @Published private(set) var scrollChapters: [Int] = []
 
-    @ObservationIgnored private var texts: [Int: String] = [:]
-    @ObservationIgnored private var layouts: [Int: ChapterLayout] = [:]
+    private var texts: [Int: String] = [:]
+    private var layouts: [Int: ChapterLayout] = [:]
     /// 排版完成后要恢复到的章内位置
-    @ObservationIgnored private var pendingOffset: Int?
-    @ObservationIgnored var onProgress: ((NovelReaderModel) -> Void)?
+    private var pendingOffset: Int?
+    var onProgress: ((NovelReaderModel) -> Void)?
     /// 滚动模式：跳章 / 重排后还没滚到目标位置
-    @ObservationIgnored var needsScrollRestore = true
+    var needsScrollRestore = true
 
     init(request: NovelReadRequest, settings: ReaderSettings) {
         subjectID = request.subjectID
@@ -63,7 +87,7 @@ final class NovelReaderModel {
     }
 
     var theme: ReaderTheme {
-        if settings.followSystemDark, systemDark, !settings.theme.isDark { return .night }
+        if settings.followSystemDark, systemDark, settings.theme != .image, !settings.theme.isDark { return .night }
         return settings.theme
     }
 
@@ -73,8 +97,8 @@ final class NovelReaderModel {
 
     // MARK: 排版
 
-    @ObservationIgnored private var viewportSize: CGSize = .zero
-    @ObservationIgnored private var safe = EdgeInsets()
+    private var viewportSize: CGSize = .zero
+    private var safe = EdgeInsets()
 
     func setViewport(size: CGSize, safe: EdgeInsets) {
         guard size.width > 0 else { return }
@@ -85,6 +109,14 @@ final class NovelReaderModel {
 
     func apply(_ new: ReaderSettings) {
         guard new != settings else { return }
+        // 只调了背景图蒙层：不用重新排版，重画一下页面就行（拖动滑块时不卡）
+        var other = new
+        other.imageDim = settings.imageDim
+        if other == settings {
+            settings = new
+            revision += 1
+            return
+        }
         if new.pageMode != settings.pageMode { scrollChapters = [position.chapter] }
         settings = new
         if !updateMetrics() { relayout() }
@@ -314,22 +346,22 @@ final class NovelReaderModel {
 // MARK: - 阅读器
 
 struct NovelReaderView: View {
-    @State private var model: NovelReaderModel
-    @State private var store = ReaderSettingsStore.shared
+    @StateObject private var model: NovelReaderModel
+    @ObservedObject private var store = ReaderSettingsStore.shared
     @State private var showSettings = false
     @State private var showTOC = false
     @State private var saveTask: Task<Void, Never>?
     @State private var sliderValue: Double = 0
     @State private var sliding = false
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var modelContext
     @Environment(\.colorScheme) private var systemScheme
     @Environment(\.openURL) private var openURL
     /// 顶栏中间胶囊的高度，左右两个按钮跟它一样高
     @State private var titleHeight: CGFloat = 52
+    @State private var volumePager = VolumeKeyPager()
 
     init(request: NovelReadRequest) {
-        _model = State(initialValue: NovelReaderModel(request: request, settings: ReaderSettingsStore.shared.settings))
+        _model = StateObject(wrappedValue: NovelReaderModel(request: request, settings: ReaderSettingsStore.shared.settings))
     }
 
     private struct Viewport: Equatable {
@@ -343,7 +375,7 @@ struct NovelReaderView: View {
             let full = CGSize(width: proxy.size.width + insets.leading + insets.trailing,
                               height: proxy.size.height + insets.top + insets.bottom)
             ZStack {
-                Color(uiColor: model.theme.background).ignoresSafeArea()
+                ReaderBackdrop(theme: model.theme, version: model.settings.imageVersion, dim: model.settings.imageDim)
                 switch model.settings.pageMode {
                 case .curl, .slide:
                     ReaderPager(model: model, mode: model.settings.pageMode)
@@ -353,7 +385,7 @@ struct NovelReaderView: View {
                     ReaderScrollView(model: model)
                 }
             }
-            .onChange(of: Viewport(size: full, insets: insets), initial: true) { _, viewport in
+            .onChangeCompat(of: Viewport(size: full, insets: insets), initial: true) { _, viewport in
                 model.setViewport(size: viewport.size, safe: viewport.insets)
             }
         }
@@ -364,11 +396,13 @@ struct NovelReaderView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: model.showsMenu)
         .statusBarHidden(!model.showsMenu)
-        .persistentSystemOverlays(.hidden)
+        .homeIndicatorHiddenCompat()
         .sheet(isPresented: $showSettings) {
             ReaderSettingsSheet(store: store)
-                .presentationDetents([.height(430), .large])
-                .presentationBackgroundInteraction(.enabled(upThrough: .height(430)))
+                // 不开背景交互：点面板外面就关掉面板
+                .sheetDetents([.height(430), .large])
+                // 面板跟着阅读主题的深浅走（夜读时面板也是深色），不跟系统
+                .readerColorScheme(model.theme.colorScheme)
         }
         .sheet(isPresented: $showTOC) {
             NovelTOCSheet(chapters: model.chapters, current: model.position.chapter) { index in
@@ -376,7 +410,9 @@ struct NovelReaderView: View {
                 model.showsMenu = false
                 model.jump(to: index)
             }
+            .readerColorScheme(model.theme.colorScheme)
         }
+        .onChangeCompat(of: store.settings.volumeKeys, initial: true) { _, enabled in updateVolumeKeys(enabled) }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             model.ensureLoaded(model.position.chapter)
@@ -384,14 +420,25 @@ struct NovelReaderView: View {
             sliderValue = Double(model.position.chapter)
         }
         .onDisappear {
+            volumePager.stop()
             UIApplication.shared.isIdleTimerDisabled = false
             saveTask?.cancel()
             saveRecord(model)
         }
-        .onChange(of: store.settings) { _, new in model.apply(new) }
-        .onChange(of: systemScheme, initial: true) { _, scheme in model.systemDark = scheme == .dark }
-        .onChange(of: model.position.chapter) { _, chapter in
+        .onChangeCompat(of: store.settings) { _, new in model.apply(new) }
+        .onChangeCompat(of: systemScheme, initial: true) { _, scheme in model.systemDark = scheme == .dark }
+        .onChangeCompat(of: model.position.chapter) { _, chapter in
             if !sliding { sliderValue = Double(chapter) }
+        }
+    }
+
+    private func updateVolumeKeys(_ enabled: Bool) {
+        if enabled {
+            let model = model
+            volumePager.onPress = { up in model.requestTurn(forward: !up) }
+            volumePager.start()
+        } else {
+            volumePager.stop()
         }
     }
 
@@ -413,13 +460,13 @@ struct NovelReaderView: View {
             Button {
                 dismiss()
             } label: {
-                Image(systemName: "chevron.backward")
+                AstraIcon("chevron.backward", pointSize: 20)
                     .font(.system(size: 20, weight: .semibold))
                     .frame(width: titleHeight, height: titleHeight)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Circle())
+            .glass(interactive: true, in: Circle())
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.book.name)
@@ -433,26 +480,26 @@ struct NovelReaderView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(.regular, in: Capsule())
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { titleHeight = $0 }
+            .glass(in: Capsule())
+            .readHeight { titleHeight = $0 }
 
             Menu {
-                Button("刷新本章", systemImage: "arrow.clockwise") {
+                Button("刷新本章", icon: "arrow.clockwise") {
                     model.reloadCurrent()
                     model.showsMenu = false
                 }
                 if let chapter = model.currentChapter, let url = URL.lenient(EngineURL.splitOption(chapter.absoluteURL).url) {
-                    Button("打开原网页", systemImage: "safari") { openURL(url) }
+                    Button("打开原网页", icon: "safari") { openURL(url) }
                 }
                 Text("书源：\(model.book.originName)")
             } label: {
-                Image(systemName: "ellipsis")
+                AstraIcon("ellipsis", pointSize: 20)
                     .font(.system(size: 20, weight: .semibold))
                     .frame(width: titleHeight, height: titleHeight)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Circle())
+            .glass(interactive: true, in: Circle())
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
@@ -466,7 +513,7 @@ struct NovelReaderView: View {
                     .lineLimit(1)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .glassEffect(.regular, in: Capsule())
+                    .glass(in: Capsule())
             }
             VStack(spacing: 14) {
                 HStack(spacing: 12) {
@@ -506,7 +553,7 @@ struct NovelReaderView: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 16)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+            .glass(in: RoundedRectangle(cornerRadius: 30, style: .continuous))
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
@@ -515,7 +562,7 @@ struct NovelReaderView: View {
     private func menuButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 5) {
-                Image(systemName: icon)
+                AstraIcon(icon, pointSize: 20)
                     .font(.title3)
                     .frame(height: 24)
                 Text(title)
@@ -543,7 +590,7 @@ struct NovelReaderView: View {
     private func scheduleSave(_ model: NovelReaderModel) {
         saveTask?.cancel()
         saveTask = Task {
-            try? await Task.sleep(for: .milliseconds(800))
+            try? await Task.sleep(nanoseconds: 800_000_000)
             guard !Task.isCancelled else { return }
             saveRecord(model)
         }
@@ -552,67 +599,82 @@ struct NovelReaderView: View {
     private func saveRecord(_ model: NovelReaderModel) {
         guard let chapter = model.currentChapter else { return }
         let id = model.subjectID
-        let descriptor = FetchDescriptor<WatchRecord>(predicate: #Predicate { $0.subjectID == id })
-        let record: WatchRecord
-        if let existing = try? modelContext.fetch(descriptor).first {
-            record = existing
-        } else {
-            record = WatchRecord(subjectID: id)
-            modelContext.insert(record)
-        }
         let book = model.book
-        record.kind = "novel"
-        record.title = book.name
-        record.name = book.author
-        record.image = NovelCover.url(book.coverUrl)
-        record.ruleName = book.origin
-        record.sourceTitle = book.originName
-        record.sourceURL = book.bookUrl
-        record.episodeIndex = model.position.chapter
-        record.episodeName = chapter.title
-        record.position = Double(model.currentOffset)
-        record.duration = Double(max(model.currentLength, 1))
-        record.roadIndex = model.chapters.count
-        record.updatedAt = Date()
-        try? modelContext.save()
+        WatchLibrary.shared.updateRecord(id) { record in
+            record.kind = "novel"
+            record.title = book.name
+            record.name = book.author
+            record.image = NovelCover.url(book.coverUrl)
+            record.ruleName = book.origin
+            record.sourceTitle = book.originName
+            record.sourceURL = book.bookUrl
+            record.episodeIndex = model.position.chapter
+            record.episodeName = chapter.title
+            record.position = Double(model.currentOffset)
+            record.duration = Double(max(model.currentLength, 1))
+            record.roadIndex = model.chapters.count
+            record.updatedAt = Date()
+        }
     }
 }
 
 // MARK: - 滚动模式
 
 struct ReaderScrollView: View {
-    let model: NovelReaderModel
+    @ObservedObject var model: NovelReaderModel
     @State private var scrolled: ReaderPosition?
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                if let first = model.scrollChapters.first, first > 0 {
-                    Button("上一章") { model.prependScrollChapter() }
-                        .font(.footnote)
-                        .foregroundStyle(Color(uiColor: model.theme.secondary))
-                        .padding(.vertical, 20)
-                }
-                ForEach(model.scrollChapters, id: \.self) { chapter in
-                    chapterView(chapter)
-                }
-                if let last = model.scrollChapters.last, last + 1 < model.chapters.count {
-                    ProgressView()
-                        .tint(Color(uiColor: model.theme.secondary))
-                        .padding(.vertical, 40)
-                        .onAppear { model.appendScrollChapter() }
-                }
-            }
-            .scrollTargetLayout()
+        PositionedScrollView(position: $scrolled) {
+            pages
         }
-        .scrollPosition(id: $scrolled, anchor: .top)
-        .scrollIndicators(.hidden)
-        .onTapGesture { model.showsMenu.toggle() }
-        .onChange(of: scrolled) { _, position in
+        .hideScrollIndicators()
+        .onChangeCompat(of: scrolled) { _, position in
             if let position { model.didShow(position) }
         }
-        .onChange(of: model.revision, initial: true) { restore() }
-        .onChange(of: model.contentRevision) { restore() }
+        .onChangeCompat(of: model.revision, initial: true) { restore() }
+        .onChangeCompat(of: model.contentRevision) { restore() }
+        .onChangeCompat(of: model.turnRequest) { _, request in turn(forward: request.forward) }
+    }
+
+    /// 正文页上的点按（页面里用 UIKit 识别，拿得到位置）
+    private func tap(_ x: CGFloat) {
+        if model.showsMenu {
+            model.showsMenu = false
+            return
+        }
+        switch model.tapAction(x: x) {
+        case .previous: turn(forward: false)
+        case .next: turn(forward: true)
+        case .menu: model.showsMenu = true
+        }
+    }
+
+    /// 滚动模式的「翻一页」：滚到下一页 / 上一页的顶部
+    private func turn(forward: Bool) {
+        let current = scrolled ?? model.position
+        guard let target = forward ? model.position(after: current) : model.position(before: current) else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { scrolled = target }
+    }
+
+    private var pages: some View {
+        LazyVStack(spacing: 0) {
+            if let first = model.scrollChapters.first, first > 0 {
+                Button("上一章") { model.prependScrollChapter() }
+                    .font(.footnote)
+                    .foregroundStyle(Color(uiColor: model.theme.secondary))
+                    .padding(.vertical, 20)
+            }
+            ForEach(model.scrollChapters, id: \.self) { chapter in
+                chapterView(chapter)
+            }
+            if let last = model.scrollChapters.last, last + 1 < model.chapters.count {
+                ProgressView()
+                    .tint(Color(uiColor: model.theme.secondary))
+                    .padding(.vertical, 40)
+                    .onAppear { model.appendScrollChapter() }
+            }
+        }
     }
 
     /// 跳章、重排版后滚到保存的位置（只做一次，之后加载别的章节不再跳动）
@@ -626,11 +688,14 @@ struct ReaderScrollView: View {
     private func chapterView(_ chapter: Int) -> some View {
         if let layout = model.layout(chapter) {
             ForEach(layout.pages.indices, id: \.self) { index in
-                ReaderScrollPage(layout: layout, page: index, theme: model.theme, margin: CGFloat(model.settings.margin))
+                ReaderScrollPage(layout: layout, page: index, theme: model.theme, margin: CGFloat(model.settings.margin), onTap: tap)
                     .frame(height: layout.pages[index].usedHeight)
-                    .id(ReaderPosition(chapter: chapter, page: index))
+                    .scrollItem(ReaderPosition(chapter: chapter, page: index))
             }
-            Color.clear.frame(height: 48)
+            Color.clear
+                .frame(height: 48)
+                .contentShape(Rectangle())
+                .onTapGesture { model.showsMenu.toggle() }
         } else {
             VStack(spacing: 12) {
                 Text(model.chapters[chapter].title)
@@ -645,19 +710,55 @@ struct ReaderScrollView: View {
             }
             .foregroundStyle(Color(uiColor: model.theme.secondary))
             .frame(maxWidth: .infinity, minHeight: 320)
-            .id(ReaderPosition(chapter: chapter, page: 0))
+            .contentShape(Rectangle())
+            .onTapGesture { model.showsMenu.toggle() }
+            .scrollItem(ReaderPosition(chapter: chapter, page: 0))
             .onAppear { model.ensureLoaded(chapter) }
         }
+    }
+}
+
+private extension View {
+    /// 弹出面板的深浅色：SwiftUI 内容和面板本身（系统材质背景）都改
+    func readerColorScheme(_ scheme: ColorScheme) -> some View {
+        environment(\.colorScheme, scheme)
+            .preferredColorScheme(scheme)
+    }
+}
+
+/// 阅读器底层背景：纯色，或者铺满的背景图加蒙层（滚动模式下页面透明，看到的就是这一层）
+private struct ReaderBackdrop: View {
+    let theme: ReaderTheme
+    /// 换图后变化，用来刷新
+    let version: Int
+    let dim: Double
+
+    var body: some View {
+        ZStack {
+            Color(uiColor: theme.background)
+            if theme == .image, let image = ReaderBackground.shared.image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .overlay(Color(uiColor: ReaderBackground.shared.dimColor))
+            }
+        }
+        .ignoresSafeArea()
     }
 }
 
 // MARK: - 排版设置
 
 struct ReaderSettingsSheet: View {
-    @Bindable var store: ReaderSettingsStore
+    @ObservedObject var store: ReaderSettingsStore
     @State private var downloading: ReaderFont?
     @State private var downloadProgress = 0.0
     @State private var downloadFailed = false
+    @State private var showPhotoPicker = false
+    @State private var showImageFile = false
+    @State private var imageError: String?
 
     private let spacingPresets: [(String, Double, Double)] = [("紧凑", 0.4, 0.3), ("适中", 0.65, 0.5), ("宽松", 0.95, 0.8)]
     private let marginPresets: [(String, Double)] = [("窄", 16), ("中", 24), ("宽", 34)]
@@ -721,31 +822,108 @@ struct ReaderSettingsSheet: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("背景").font(.subheadline).foregroundStyle(.secondary)
                     HStack(spacing: 0) {
-                        ForEach(ReaderTheme.allCases) { theme in
+                        ForEach(ReaderTheme.solid) { theme in
                             Button {
                                 store.settings.theme = theme
                             } label: {
-                                VStack(spacing: 6) {
+                                themeSwatch(theme.name, selected: store.settings.theme == theme) {
                                     Circle()
                                         .fill(Color(uiColor: theme.background))
                                         .overlay(Text("文").font(.callout).foregroundStyle(Color(uiColor: theme.text)))
-                                        .overlay(Circle().strokeBorder(store.settings.theme == theme ? Color.accentColor : Color.primary.opacity(0.15),
-                                                                       lineWidth: store.settings.theme == theme ? 2.5 : 1))
-                                        .frame(width: 42, height: 42)
-                                    Text(theme.name).font(.caption2).foregroundStyle(.secondary)
                                 }
-                                .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.plain)
                         }
+                        Button {
+                            if ReaderBackground.shared.hasImage {
+                                store.settings.theme = .image
+                            } else {
+                                showPhotoPicker = true
+                            }
+                        } label: {
+                            themeSwatch("图片", selected: store.settings.theme == .image) {
+                                if let image = ReaderBackground.shared.image {
+                                    Image(uiImage: image)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .clipShape(Circle())
+                                } else {
+                                    Circle()
+                                        .fill(Color.secondary.opacity(0.12))
+                                        .overlay(AstraIcon("photo.badge.plus", pointSize: 16).font(.callout).foregroundStyle(.secondary))
+                                }
+                            }
+                            .id(store.settings.imageVersion)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if store.settings.theme == .image {
+                        HStack(spacing: 10) {
+                            Button("相册选图", icon: "photo") { showPhotoPicker = true }
+                                .glassButtonStyle()
+                            Button("文件选图", icon: "folder") { showImageFile = true }
+                                .glassButtonStyle()
+                            Spacer(minLength: 0)
+                        }
+                        .controlSize(.small)
+                        row("蒙层") {
+                            Slider(value: $store.settings.imageDim, in: 0...0.8)
+                        }
+                        if let imageError {
+                            Text(imageError).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .sheet(isPresented: $showPhotoPicker) {
+                    PhotoPicker { useImage($0) }
+                        .ignoresSafeArea()
+                }
+                .filePicker(isPresented: $showImageFile, types: [.image]) { data, _ in
+                    if let image = UIImage(data: data) {
+                        useImage(image)
+                    } else {
+                        imageError = "这个文件不是能识别的图片"
                     }
                 }
 
+                row("点按") {
+                    Picker("点按翻页", selection: $store.settings.tapMode) {
+                        ForEach(ReaderTapMode.allCases) { Text($0.name).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                Toggle("音量键翻页（加上一页，减下一页）", isOn: $store.settings.volumeKeys)
+                    .selectionFeedback(trigger: store.settings.volumeKeys)
                 Toggle("首行缩进", isOn: $store.settings.indent)
+                    .selectionFeedback(trigger: store.settings.indent)
                 Toggle("两端对齐", isOn: $store.settings.justify)
+                    .selectionFeedback(trigger: store.settings.justify)
                 Toggle("深色模式时自动切到夜读", isOn: $store.settings.followSystemDark)
             }
             .padding(22)
+        }
+    }
+
+    private func themeSwatch(_ name: String, selected: Bool, @ViewBuilder content: () -> some View) -> some View {
+        VStack(spacing: 6) {
+            content()
+                .frame(width: 42, height: 42)
+                .overlay(Circle().strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: selected ? 2.5 : 1))
+            Text(name).font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// 换背景图：保存后切到图片主题，并触发重排（文字深浅可能变）
+    private func useImage(_ image: UIImage) {
+        do {
+            try ReaderBackground.shared.save(image)
+            imageError = nil
+            store.settings.imageVersion += 1
+            store.settings.theme = .image
+        } catch {
+            imageError = "保存图片失败：\(error.localizedDescription)"
         }
     }
 
@@ -758,9 +936,9 @@ struct ReaderSettingsSheet: View {
 
     private func stepButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.title3).frame(width: 44, height: 36)
+            AstraIcon(icon, pointSize: 20).font(.title3).frame(width: 44, height: 36)
         }
-        .buttonStyle(.glass)
+        .glassButtonStyle()
     }
 
     private func select(_ font: ReaderFont) {
@@ -798,7 +976,7 @@ struct NovelTOCSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStackCompat {
             ScrollViewReader { proxy in
                 List(filtered) { chapter in
                     Button {
@@ -811,7 +989,7 @@ struct NovelTOCSheet: View {
                                 .lineLimit(1)
                             Spacer()
                             if chapter.isVip || chapter.isPay {
-                                Image(systemName: "lock").font(.caption).foregroundStyle(.secondary)
+                                AstraIcon("lock", pointSize: 12).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -824,11 +1002,11 @@ struct NovelTOCSheet: View {
             .navigationTitle("目录 · \(chapters.count) 章")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("关闭", systemImage: "xmark") { dismiss() }
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("关闭", icon: "xmark") { dismiss() }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(reversed ? "正序" : "倒序", systemImage: "arrow.up.arrow.down") { reversed.toggle() }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(reversed ? "正序" : "倒序", icon: "arrow.up.arrow.down") { reversed.toggle() }
                 }
             }
         }

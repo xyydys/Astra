@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import SwiftUI
 import WebKit
 
@@ -12,14 +11,13 @@ enum NovelCover {
 
 // MARK: - 书源
 
-@Observable
 @MainActor
-final class BookSourceStore {
+final class BookSourceStore: ObservableObject {
     static let shared = BookSourceStore()
 
-    private(set) var sources: [BookSource] = []
-    private(set) var isLoaded = false
-    @ObservationIgnored private var loading: Task<Void, Never>?
+    @Published private(set) var sources: [BookSource] = []
+    @Published private(set) var isLoaded = false
+    private var loading: Task<Void, Never>?
 
     private static var directory: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -159,37 +157,105 @@ final class BookSourceStore {
         }
     }
 
-    /// 支持：书源 JSON（数组或单个）、JSON 地址、legado:// 一键导入链接，多行地址
+    /// 支持：书源 JSON（数组或单个）、JSON 地址、legado:// 一键导入链接，多行地址。
+    /// 从地址导入的会记下来（订阅），之后可以一键更新
     func importText(_ raw: String) async throws -> String {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = raw.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
         guard !text.isEmpty else { throw ImportError.empty }
-        var datas: [Data] = []
+        var batches: [(url: String?, data: Data)] = []
         if text.hasPrefix("[") || text.hasPrefix("{") {
-            datas = [Data(text.utf8)]
+            batches = [(nil, Data(text.utf8))]
         } else {
             let urls = text.components(separatedBy: .newlines)
                 .map { Self.extractSource($0.trimmingCharacters(in: .whitespaces)) }
                 .filter { EngineURL.isAbsolute($0) }
             guard !urls.isEmpty else { throw ImportError.nothingFound }
             for url in urls {
-                guard let target = URL.lenient(url) else { continue }
-                var request = URLRequest(url: target, timeoutInterval: 30)
-                request.setValue(JSEngine.userAgent, forHTTPHeaderField: "User-Agent")
-                let (data, _) = try await URLSession.shared.data(for: request)
-                datas.append(data)
+                batches.append((url, try await Self.fetch(url)))
             }
         }
-        let payload = datas
-        let list = await Task.detached(priority: .userInitiated) { () -> [BookSource] in
-            payload.flatMap { BookSource.decodeList($0) }
+        let payload = batches
+        let decoded = await Task.detached(priority: .userInitiated) { () -> [(String?, [BookSource])] in
+            payload.map { ($0.url, BookSource.decodeList($0.data)) }
         }.value
+        let list = decoded.flatMap(\.1)
         let text0 = list.filter(\.isText)
         guard !text0.isEmpty else { throw ImportError.nothingFound }
+        for (url, sources) in decoded {
+            guard let url else { continue }
+            remember(subscription: url, sources: sources.filter(\.isText))
+        }
         let result = install(text0)
         let skipped = list.count - text0.count
         var message = "导入 \(text0.count) 个书源：新增 \(result.added)，更新 \(result.updated)"
         if skipped > 0 { message += "；跳过 \(skipped) 个音频 / 漫画书源" }
         return message
+    }
+
+    private static func fetch(_ url: String) async throws -> Data {
+        guard let target = URL.lenient(url) else { throw ImportError.nothingFound }
+        var request = URLRequest(url: target, timeoutInterval: 30)
+        request.setValue(JSEngine.userAgent, forHTTPHeaderField: "User-Agent")
+        return try await URLSession.shared.data(for: request).0
+    }
+
+    // MARK: 订阅（从地址导入的书源，可以重新拉取更新）
+
+    private static let subscriptionsKey = "bookSourceSubscriptions"
+    private static let originsKey = "bookSourceOrigins"
+
+    /// 导入过的书源地址
+    var subscriptions: [String] {
+        UserDefaults.standard.stringArray(forKey: Self.subscriptionsKey) ?? []
+    }
+
+    /// 书源 → 它来自哪个订阅地址
+    private var origins: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: Self.originsKey) as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: Self.originsKey) }
+    }
+
+    func subscription(of source: BookSource) -> String? { origins[source.bookSourceUrl] }
+
+    private func remember(subscription url: String, sources: [BookSource]) {
+        var list = subscriptions
+        if !list.contains(url) { list.append(url) }
+        UserDefaults.standard.set(list, forKey: Self.subscriptionsKey)
+        var map = origins
+        for source in sources { map[source.bookSourceUrl] = url }
+        origins = map
+    }
+
+    /// 重新拉取所有订阅地址
+    func refreshSubscriptions() async throws -> String {
+        let list = subscriptions
+        guard !list.isEmpty else { return "还没有从地址导入过书源，没有可以更新的订阅" }
+        var updated = 0, added = 0, failed = 0
+        for url in list {
+            do {
+                let sources = BookSource.decodeList(try await Self.fetch(url)).filter(\.isText)
+                remember(subscription: url, sources: sources)
+                let result = install(sources)
+                updated += result.updated
+                added += result.added
+            } catch {
+                failed += 1
+            }
+        }
+        var message = "已更新 \(list.count - failed) 个订阅：新增 \(added)，更新 \(updated)"
+        if failed > 0 { message += "；\(failed) 个订阅拉取失败" }
+        return message
+    }
+
+    /// 只更新一个书源（从它的订阅地址里找到同一个书源）
+    func refresh(_ source: BookSource) async throws -> String {
+        guard let url = subscription(of: source) else { return "「\(source.bookSourceName)」不是从地址导入的，没法更新" }
+        let sources = BookSource.decodeList(try await Self.fetch(url)).filter(\.isText)
+        guard let fresh = sources.first(where: { $0.bookSourceUrl == source.bookSourceUrl }) else {
+            return "订阅里已经没有「\(source.bookSourceName)」了"
+        }
+        install([fresh])
+        return "已更新「\(source.bookSourceName)」"
     }
 
     /// legado://import/bookSource?src=…、yuedu://booksource/importonline?src=…
@@ -202,15 +268,14 @@ final class BookSourceStore {
 
 // MARK: - 书架上的书（当前用的书源）和缓存
 
-@Observable
 @MainActor
-final class NovelLibrary {
+final class NovelLibrary: ObservableObject {
     static let shared = NovelLibrary()
 
-    private(set) var books: [Int: NovelBook] = [:]
+    @Published private(set) var books: [Int: NovelBook] = [:]
     /// 搜索结果里同一本书的其它书源，换源时用（不保存）
-    @ObservationIgnored private(set) var candidates: [Int: [NovelBook]] = [:]
-    @ObservationIgnored private var transient: [Int: NovelBook] = [:]
+    private(set) var candidates: [Int: [NovelBook]] = [:]
+    private var transient: [Int: NovelBook] = [:]
 
     private static var directory: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -340,9 +405,8 @@ final class NovelLibrary {
 
 // MARK: - 多书源搜索
 
-@Observable
 @MainActor
-final class NovelSearchModel {
+final class NovelSearchModel: ObservableObject {
     struct Group: Identifiable {
         let id: String
         var books: [NovelBook]
@@ -366,14 +430,14 @@ final class NovelSearchModel {
         }
     }
 
-    private(set) var groups: [Group] = []
-    private(set) var keyword = ""
-    private(set) var isSearching = false
-    private(set) var done = 0
-    private(set) var total = 0
-    private(set) var failed = 0
-    @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var sourceOrder: [String: Int] = [:]
+    @Published private(set) var groups: [Group] = []
+    @Published private(set) var keyword = ""
+    @Published private(set) var isSearching = false
+    @Published private(set) var done = 0
+    @Published private(set) var total = 0
+    @Published private(set) var failed = 0
+    private var task: Task<Void, Never>?
+    private var sourceOrder: [String: Int] = [:]
 
     func search(_ keyword: String, sources: [BookSource]) {
         task?.cancel()
@@ -426,7 +490,7 @@ final class NovelSearchModel {
     nonisolated static func searchOne(_ source: BookSource, _ key: String, timeout: Double = 20) async -> [NovelBook]? {
         let env = EngineEnv()
         let timer = Task {
-            try? await Task.sleep(for: .seconds(timeout))
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
             env.token.cancel()
         }
         defer { timer.cancel() }
@@ -548,7 +612,7 @@ private final class WebLoadSession: NSObject, WKNavigationDelegate {
             }
         }
         Task {
-            try? await Task.sleep(for: .seconds(30))
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
             finish(.failure(BookEngineError.message("网页加载超时")))
         }
     }
@@ -556,7 +620,7 @@ private final class WebLoadSession: NSObject, WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         MainActor.assumeIsolated {
             Task {
-                try? await Task.sleep(for: .seconds(max(delay, 0.6)))
+                try? await Task.sleep(nanoseconds: UInt64(max(delay, 0.6) * 1_000_000_000))
                 await evaluate()
             }
         }

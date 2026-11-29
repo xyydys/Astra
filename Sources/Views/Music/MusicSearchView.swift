@@ -15,8 +15,8 @@ struct MusicSearchView: View {
     @State private var isLoading = false
     @State private var exhausted = false
     @State private var error: String?
-    @State private var player = MusicPlayer.shared
-    @State private var sources = LXSourceStore.shared
+    @ObservedObject private var player = MusicPlayer.shared
+    @ObservedObject private var sources = LXSourceStore.shared
 
     private static let historyLimit = 20
 
@@ -48,7 +48,7 @@ struct MusicSearchView: View {
                 .pickerStyle(.segmented)
                 .listRowSeparator(.hidden)
                 if let platform, sources.active != nil, !sources.supports(platform) {
-                    Label("当前音源不支持\(platform.name)，搜到的歌可能放不了", systemImage: "exclamationmark.triangle")
+                    AstraLabel("当前音源不支持\(platform.name)，搜到的歌可能放不了", systemImage: "exclamationmark.triangle")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -61,23 +61,23 @@ struct MusicSearchView: View {
             }
         }
         .listStyle(.plain)
-        .scrollDismissesKeyboard(.immediately)
+        .dismissKeyboardOnScroll()
         .overlay {
             if !showsHistory, results.isEmpty, !isLoading {
                 if searched.isEmpty {
-                    ContentUnavailableView("搜索音乐", systemImage: "music.magnifyingglass",
+                    EmptyStateView("搜索音乐", systemImage: "music.magnifyingglass",
                                            description: Text(sources.entries.isEmpty
                                                              ? "还没有导入洛雪音源：到「我的 → 音乐 → 音源管理」导入后才能播放"
                                                              : "当前音源：\(sources.active?.info.name ?? "")"))
                 } else if error == nil {
-                    ContentUnavailableView.search(text: searched)
+                    EmptyStateView.search(text: searched)
                 }
             }
         }
         .navigationTitle("搜索")
         .searchTab(text: $query, prompt: "歌名、歌手")
         .onSubmit(of: .search) { Task { await search() } }
-        .onChange(of: scope) {
+        .onChangeCompat(of: scope) {
             if !searched.isEmpty { Task { await search(keyword: searched) } }
         }
     }
@@ -89,20 +89,25 @@ struct MusicSearchView: View {
                     query = word
                     Task { await search(keyword: word) }
                 } label: {
-                    Label(word, systemImage: "clock.arrow.circlepath")
+                    AstraLabel(word, systemImage: "clock.arrow.circlepath")
                         .foregroundStyle(.primary)
                 }
                 .swipeActions {
-                    Button("删除", systemImage: "trash", role: .destructive) { removeHistory(word) }
+                    Button("删除", icon: "trash", role: .destructive) { removeHistory(word) }
                 }
             }
         } header: {
-            HStack {
+            HStack(alignment: .center) {
                 Text("搜索历史")
+                    .font(.subheadline.weight(.semibold))
                 Spacer()
-                Button("清空") { historyRaw = "" }
-                    .font(.footnote)
+                Button("清空", icon: "trash") { historyRaw = "" }
+                    .font(.footnote.weight(.medium))
+                    .glassButtonStyle()
+                    .controlSize(.small)
+                    .textCase(nil)
             }
+            .textCase(nil)
         }
     }
 
@@ -182,7 +187,7 @@ struct MusicSearchView: View {
 // MARK: - 音源管理
 
 struct MusicSourcesView: View {
-    @State private var store = LXSourceStore.shared
+    @ObservedObject private var store = LXSourceStore.shared
     @AppStorage(LXSourceStore.qualityKey) private var quality = "320k"
     @State private var showURLPrompt = false
     @State private var urlText = ""
@@ -199,7 +204,7 @@ struct MusicSourcesView: View {
                         store.activate(entry.id)
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: entry.id == store.active?.id ? "checkmark.circle.fill" : "circle")
+                            AstraIcon(entry.id == store.active?.id ? "checkmark.circle.fill" : "circle", pointSize: 20)
                                 .font(.title3)
                                 .foregroundStyle(entry.id == store.active?.id ? Color.accentColor : Color.secondary)
                             VStack(alignment: .leading, spacing: 3) {
@@ -218,6 +223,12 @@ struct MusicSourcesView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .swipeActions(edge: .leading) {
+                        if entry.isRemote {
+                            Button("更新", icon: "arrow.clockwise") { update([entry]) }
+                                .tint(.blue)
+                        }
+                    }
                 }
                 .onDelete { offsets in
                     for index in offsets { store.delete(store.entries[index].id) }
@@ -255,41 +266,63 @@ struct MusicSourcesView: View {
         }
         .navigationTitle("音源管理")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    Button("从网址导入", systemImage: "link") { showURLPrompt = true }
-                    Button("从文件导入", systemImage: "doc") { showFileImporter = true }
-                    Button("从剪贴板导入", systemImage: "doc.on.clipboard") { importClipboard() }
+                    Button("从网址导入", icon: "link") { showURLPrompt = true }
+                    Button("从文件导入", icon: "doc") { showFileImporter = true }
+                    Button("从剪贴板导入", icon: "doc.on.clipboard") { importClipboard() }
+                    Divider()
+                    Button("更新全部网址音源", icon: "arrow.clockwise") { update(store.entries.filter(\.isRemote)) }
+                        .disabled(!store.entries.contains(where: \.isRemote))
                 } label: {
-                    if importing { ProgressView() } else { Image(systemName: "plus") }
+                    if importing { ProgressView() } else { AstraIcon("plus") }
                 }
                 .disabled(importing)
             }
         }
-        .alert("从网址导入", isPresented: $showURLPrompt) {
-            TextField("https://…/source.js", text: $urlText)
-                .textInputAutocapitalization(.never)
-                .keyboardType(.URL)
-            Button("取消", role: .cancel) {}
-            Button("导入") { run { try await store.importURL(urlText) } }
+        .textFieldAlert(
+            "从网址导入", isPresented: $showURLPrompt, text: $urlText,
+            placeholder: "https://…/source.js", confirm: "导入", isURL: true
+        ) {
+            run { try await store.importURL(urlText) }
         }
         .alert("音源", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") { message = nil }
         } message: {
             Text(message ?? "")
         }
-        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.javaScript, .plainText, .text, .data]) { result in
-            guard case .success(let url) = result else { return }
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                message = "读取文件失败"
-                return
-            }
-            let script = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-            run { try await store.importScript(script, origin: url.lastPathComponent) }
+        .filePicker(isPresented: $showFileImporter) { data, name in
+            let script = TextDecoding.string(from: data)
+            run { try await store.importScript(script, origin: name) }
+        }
+        .refreshable {
+            let remote = store.entries.filter(\.isRemote)
+            guard !remote.isEmpty else { return }
+            update(remote)
         }
         .task {
+            logs = store.logs()
+        }
+    }
+
+    /// 从导入时的网址重新下载音源脚本
+    private func update(_ entries: [LXSourceEntry]) {
+        guard !entries.isEmpty else { return }
+        Haptics.tap()
+        importing = true
+        Task {
+            var done: [String] = [], failed: [String] = []
+            for entry in entries {
+                do {
+                    _ = try await store.importURL(entry.origin)
+                    done.append(entry.info.name)
+                } catch {
+                    failed.append(entry.info.name)
+                }
+            }
+            importing = false
+            message = (done.isEmpty ? "" : "已更新：\(done.joined(separator: "、"))") + (failed.isEmpty ? "" : "\n更新失败：\(failed.joined(separator: "、"))")
+            failed.isEmpty ? Haptics.success() : Haptics.failure()
             logs = store.logs()
         }
     }
@@ -323,23 +356,31 @@ struct MusicSourcesView: View {
 
 /// 设置页里的「音乐」分组
 struct MusicSettingsSection: View {
-    @State private var store = LXSourceStore.shared
+    @ObservedObject private var store = LXSourceStore.shared
+    @ObservedObject private var netease = NeteaseAccount.shared
 
     var body: some View {
         Section {
             NavigationLink {
                 MusicSourcesView()
             } label: {
-                LabeledContent {
+                LabeledRow {
                     Text(store.active?.info.name ?? "未导入")
                 } label: {
-                    Label("音源管理", systemImage: "music.note.list")
+                    AstraLabel("音源管理", systemImage: "music.note.list")
+                }
+            }
+            NavigationLink {
+                NeteaseAccountView()
+            } label: {
+                LabeledRow {
+                    Text(netease.profile?.nickname ?? "未登录")
+                } label: {
+                    AstraLabel("网易云账号", systemImage: "person.crop.circle.badge.checkmark")
                 }
             }
         } header: {
             Text("音乐")
-        } footer: {
-            Text("播放地址来自洛雪音乐的自定义音源；歌词动画移植自开源播放器 Folia。")
         }
     }
 }

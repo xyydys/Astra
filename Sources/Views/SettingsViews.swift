@@ -1,10 +1,19 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @Environment(RuleStore.self) private var ruleStore
+    @EnvironmentObject private var ruleStore: RuleStore
+    @ObservedObject private var uz = UZStore.shared
+    @ObservedObject private var cat = CatStore.shared
     @AppStorage(AppSettings.hlsAdFilterKey) private var hlsAdFilter = true
     @AppStorage(AppSettings.filterAdultKey) private var filterAdult = true
+    @AppStorage(AppSettings.defaultPlaybackSpeedKey) private var defaultPlaybackSpeed = 1.0
+    @AppStorage(AppSettings.mpvHDROutputKey) private var mpvHDROutput = false
     @State private var appIcon = AppIconOption.current
+    @AppStorage(AppAccent.key) private var accentHex = ""
+    @AppStorage(ContentModeMenu.nativeKey) private var nativeModeMenu = false
+    @AppStorage(SourceKindOrder.key) private var kindOrderRaw = ""
+
+    private static let defaultSpeedOptions: [Double] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
     private var version: String {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
@@ -16,33 +25,65 @@ struct SettingsView: View {
         List {
             Section {
                 NavigationLink {
+                    PromoListView()
+                } label: {
+                    AstraLabel("更多插件", systemImage: "sparkles")
+                }
+            }
+
+            Section {
+                NavigationLink {
                     RulesView()
                 } label: {
-                    LabeledContent {
+                    LabeledRow {
                         Text("\(ruleStore.entries.filter(\.enabled).count) / \(ruleStore.entries.count)")
                     } label: {
-                        Label("规则管理", systemImage: "puzzlepiece.extension")
+                        AstraLabel("规则管理", systemImage: "puzzlepiece.extension")
+                    }
+                }
+                NavigationLink {
+                    UZSettingsView()
+                } label: {
+                    LabeledRow {
+                        Text(uz.vodSources.isEmpty ? "未导入" : "\(uz.vodSources.count) 个资源站")
+                    } label: {
+                        AstraLabel("网盘资源", systemImage: "externaldrive.connected.to.line.below")
+                    }
+                }
+                NavigationLink {
+                    CatSettingsView()
+                } label: {
+                    LabeledRow {
+                        Text(cat.hasPackage ? "\(cat.vodSources.count) 个站点" : "未添加")
+                    } label: {
+                        AstraLabel("猫影视插件", systemImage: "pawprint")
+                    }
+                }
+                NavigationLink {
+                    SourceKindOrderView()
+                } label: {
+                    LabeledRow {
+                        Text("\(SourceKindOrder.parse(kindOrderRaw).first?.label ?? "")优先")
+                    } label: {
+                        AstraLabel("片源大类顺序", systemImage: "arrow.up.arrow.down.square")
                     }
                 }
                 Toggle(isOn: $filterAdult) {
-                    Label("过滤成人内容", systemImage: "eye.slash")
+                    AstraLabel("隐藏标记的成人内容", systemImage: "eye.slash")
                 }
+                .selectionFeedback(trigger: filterAdult)
             } header: {
                 Text("片源")
-            } footer: {
-                Text("Kazumi 规则和采集站在同一个列表里排优先级。过滤成人内容会按分类名隐藏采集站里的相关结果。")
             }
 
             Section {
                 NavigationLink {
                     JMSettingsView()
                 } label: {
-                    Label("禁漫天堂", systemImage: "book")
+                    AstraLabel("禁漫天堂", systemImage: "app.mode.comic")
                 }
             } header: {
                 Text("漫画")
-            } footer: {
-                Text("线路、图片分流和账号。有些本子需要登录才能看。")
             }
 
             NovelSettingsSection()
@@ -50,25 +91,51 @@ struct SettingsView: View {
             MusicSettingsSection()
 
             Section {
-                Toggle(isOn: $hlsAdFilter) {
-                    Label("跳过视频内广告", systemImage: "forward.frame")
+                Picker(selection: $defaultPlaybackSpeed) {
+                    ForEach(Self.defaultSpeedOptions, id: \.self) { rate in
+                        Text(rate == 1 ? "正常（1x）" : String(format: "%gx", rate)).tag(rate)
+                    }
+                } label: {
+                    AstraLabel("mpv 默认倍速", systemImage: "speedometer")
                 }
+                .selectionFeedback(trigger: defaultPlaybackSpeed)
+                Toggle(isOn: $hlsAdFilter) {
+                    AstraLabel("跳过视频内广告", systemImage: "forward.frame")
+                }
+                .selectionFeedback(trigger: hlsAdFilter)
+                Toggle(isOn: $mpvHDROutput) {
+                    AstraLabel("HDR 输出（实验）", systemImage: "sun.max")
+                }
+                .selectionFeedback(trigger: mpvHDROutput)
             } header: {
                 Text("播放")
             } footer: {
-                Text("识别并去掉 m3u8 播放列表里插入的广告片段（片头 / 中插）。万一导致某个视频放不了，会自动改用原始播放列表重试。")
+                Text("打开后 HDR 片源按 HDR 输出到屏幕（需要 iOS 16 及支持 HDR 的屏幕），关闭则色调映射成 SDR。下次打开视频生效；播放信息里的「输出」一项显示实际是 HDR 还是 SDR。")
             }
 
             Section {
                 NavigationLink {
                     AppIconPicker()
                 } label: {
-                    LabeledContent {
+                    LabeledRow {
                         AppIconImage(option: appIcon, size: 30)
                     } label: {
-                        Label("应用图标", systemImage: "app.badge")
+                        AstraLabel("应用图标", systemImage: "app.badge")
                     }
                 }
+                NavigationLink {
+                    AccentColorPicker()
+                } label: {
+                    LabeledRow {
+                        Circle().fill(AppAccent.color(accentHex)).frame(width: 22, height: 22)
+                    } label: {
+                        AstraLabel("强调色", systemImage: "paintpalette")
+                    }
+                }
+                Toggle(isOn: $nativeModeMenu) {
+                    AstraLabel("首页模式菜单显示详情", systemImage: "filemenu.and.selection")
+                }
+                .selectionFeedback(trigger: nativeModeMenu)
             } header: {
                 Text("外观")
             }
@@ -77,29 +144,29 @@ struct SettingsView: View {
                 NavigationLink {
                     BackupView()
                 } label: {
-                    Label("备份与恢复", systemImage: "externaldrive.badge.timemachine")
+                    AstraLabel("备份与恢复", systemImage: "externaldrive.badge.timemachine")
                 }
             } header: {
                 Text("数据")
-            } footer: {
-                Text("片源、书源、音源、书架、收藏、历史和设置一起导出成一个文件，换包名或换设备时在新 App 里导入即可。")
             }
 
+            DiagnosticSettingsSection()
+
             Section {
-                LabeledContent("版本", value: version)
+                LabeledRow("版本", value: version)
                 Link(destination: URL(string: "https://github.com/Predidit/Kazumi")!) {
-                    Label("Kazumi 原项目", systemImage: "arrow.up.right.square")
+                    AstraLabel("Kazumi 原项目", systemImage: "arrow.up.right.square")
                 }
                 Link(destination: URL(string: "https://github.com/LibreSpark/LibreTV")!) {
-                    Label("LibreTV（影视模式参考）", systemImage: "arrow.up.right.square")
+                    AstraLabel("LibreTV（影视模式参考）", systemImage: "arrow.up.right.square")
                 }
                 Link(destination: URL(string: "https://bgm.tv")!) {
-                    Label("Bangumi 番组计划", systemImage: "arrow.up.right.square")
+                    AstraLabel("Bangumi 番组计划", systemImage: "arrow.up.right.square")
                 }
             } header: {
                 Text("关于")
             } footer: {
-                Text("Astra 是 Kazumi 的 SwiftUI 移植版，规则格式与原版兼容，按 GPL-3.0 协议开源。影视模式参考 LibreTV 的思路用 Swift 重新实现。番剧信息来自 Bangumi，影视推荐来自豆瓣。应用本身不提供任何视频内容。")
+                Text("Astra 以 GPL-3.0 开源，不提供视频内容。")
             }
         }
         .navigationTitle("我的")
@@ -114,11 +181,16 @@ struct JMSettingsView: View {
     @State private var domainIndex = JMClient.domainIndex
     @State private var imageStream = JMClient.imageStream
     @State private var imageHost = JMClient.imageHost
-    @State private var username = JMClient.username
-    @State private var inputName = ""
+    @ObservedObject private var account = JMAccount.shared
+    @AppStorage(JMAccount.syncFavoritesKey) private var syncFavorites = true
+    @State private var inputName = JMClient.username ?? ""
     @State private var inputPassword = ""
     @State private var working = false
     @State private var message: String?
+    /// 测速结果：线路下标 / 分流号 → 文字（「测速中」「120ms」「超时」）
+    @State private var domainLatency: [Int: String] = [:]
+    @State private var streamLatency: [Int: String] = [:]
+    @State private var testing = false
 
     var body: some View {
         Form {
@@ -128,10 +200,10 @@ struct JMSettingsView: View {
                     JMClient.domainIndex = index
                 })) {
                     ForEach(domains.indices, id: \.self) { index in
-                        Text("线路 \(index + 1) · \(domains[index])").tag(index)
+                        Text("线路 \(index + 1) · \(domains[index])" + (domainLatency[index].map { " · " + $0 } ?? "")).tag(index)
                     }
                 }
-                Button("刷新线路列表", systemImage: "arrow.clockwise") {
+                Button("刷新线路列表", icon: "arrow.clockwise") {
                     run {
                         await JMClient.prepare(force: true)
                         domains = JMClient.domains
@@ -150,24 +222,78 @@ struct JMSettingsView: View {
                     }
                 })) {
                     ForEach(1...4, id: \.self) { stream in
-                        Text("分流 \(stream)").tag(stream)
+                        Text("分流 \(stream)" + (streamLatency[stream].map { " · " + $0 } ?? "")).tag(stream)
                     }
                 }
-                LabeledContent("图片服务器", value: URL(string: imageHost)?.host ?? imageHost)
+                LabeledRow("图片服务器", value: URL(string: imageHost)?.host ?? imageHost)
+                Button {
+                    Haptics.tap()
+                    Task { await testLatency() }
+                } label: {
+                    HStack {
+                        AstraLabel("测速", systemImage: "speedometer")
+                        Spacer()
+                        if testing { ProgressView() }
+                    }
+                }
+                .disabled(testing)
             } header: {
                 Text("网络")
             } footer: {
                 Text("连不上或加载慢时换条线路 / 分流。线路列表来自禁漫官方分发地址，每半天自动刷新。")
             }
 
-            Section {
-                if let username {
-                    LabeledContent("已登录", value: username)
-                    Button("退出登录", role: .destructive) {
-                        JMClient.logout()
-                        self.username = nil
+            if let user = account.user {
+                Section {
+                    JMUserCard(user: user)
+                    NavigationLink {
+                        JMFavoritesView()
+                    } label: {
+                        LabeledRow {
+                            Text(user.favoritesMax > 0 ? "\(user.favorites) / \(user.favoritesMax)" : "\(user.favorites)")
+                        } label: {
+                            AstraLabel("云端收藏夹", systemImage: "icloud")
+                        }
                     }
-                } else {
+                    Button("刷新账号信息", icon: "arrow.clockwise") {
+                        run {
+                            try await account.refresh()
+                            return "已刷新"
+                        }
+                    }
+                    Button("退出登录", role: .destructive) {
+                        Haptics.tap()
+                        account.logout()
+                        message = "已退出登录"
+                    }
+                } header: {
+                    Text("账号")
+                }
+
+                Section {
+                    Button("云端收藏 → 本地收藏", icon: "icloud.and.arrow.down") {
+                        run {
+                            let result = try await account.pullFavorites()
+                            return "云端共 \(result.total) 本，新加到本地收藏 \(result.added) 本"
+                        }
+                    }
+                    Button("本地漫画收藏 → 云端", icon: "icloud.and.arrow.up") {
+                        run {
+                            let count = try await account.pushFavorites()
+                            return count == 0 ? "本地的漫画收藏云端都有了" : "已上传 \(count) 本到云端收藏"
+                        }
+                    }
+                    Toggle(isOn: $syncFavorites) {
+                        AstraLabel("收藏时同步到账号", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .selectionFeedback(trigger: syncFavorites)
+                } header: {
+                    Text("收藏同步")
+                } footer: {
+                    Text("同步只会补上对方没有的本子，不会删除。打开「收藏时同步到账号」后，在详情页收藏或取消收藏，账号里也会跟着变。")
+                }
+            } else {
+                Section {
                     TextField("用户名", text: $inputName)
                         .textContentType(.username)
                         .textInputAutocapitalization(.never)
@@ -175,46 +301,169 @@ struct JMSettingsView: View {
                     SecureField("密码", text: $inputPassword)
                         .textContentType(.password)
                     Button("登录") {
-                        let name = inputName, password = inputPassword
+                        let name = inputName.trimmingCharacters(in: .whitespaces), password = inputPassword
                         run {
-                            try await JMClient.login(username: name, password: password)
-                            username = JMClient.username
+                            try await account.login(username: name, password: password)
                             inputPassword = ""
                             return "登录成功"
                         }
                     }
-                    .disabled(inputName.isEmpty || inputPassword.isEmpty)
+                    .disabled(inputName.isEmpty || inputPassword.isEmpty || working)
+                } header: {
+                    Text("账号")
+                } footer: {
+                    Text("用禁漫天堂的账号登录。云端收藏可以在漫画模式的收藏页直接看，需要时再手动同步到本地。密码保存在系统钥匙串里，登录过期时自动重新登录。")
                 }
-            } header: {
-                Text("账号")
-            } footer: {
-                Text("密码保存在系统钥匙串里，登录过期时会自动重新登录。")
             }
 
-            if working || message != nil {
-                Section {
-                    if working {
-                        ProgressView()
-                    } else if let message {
-                        Text(message).font(.footnote)
-                    }
-                }
-            }
         }
+        .toast($message, working: working)
         .navigationTitle("禁漫天堂")
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    /// 所有线路和分流一起测速（点「测速」时），结果显示在选项后面
+    private func testLatency() async {
+        guard !testing else { return }
+        testing = true
+        let list = domains
+        for index in list.indices { domainLatency[index] = "测速中" }
+        for stream in 1...4 { streamLatency[stream] = "测速中" }
+        await withTaskGroup(of: (Bool, Int, Int?).self) { group in
+            for (index, domain) in list.enumerated() {
+                group.addTask { (true, index, await JMClient.latency(domain: domain)) }
+            }
+            for stream in 1...4 {
+                group.addTask {
+                    guard let host = await JMClient.imageHost(stream: stream) else { return (false, stream, nil) }
+                    return (false, stream, await JMClient.latency(imageHost: host))
+                }
+            }
+            for await (isDomain, key, ms) in group {
+                let text = ms.map { "\($0)ms" } ?? "超时"
+                if isDomain { domainLatency[key] = text } else { streamLatency[key] = text }
+            }
+        }
+        testing = false
+    }
+
     private func run(_ action: @escaping () async throws -> String) {
+        Haptics.tap()
         working = true
         message = nil
         Task {
             do {
                 message = try await action()
+                Haptics.success()
             } catch {
                 message = error.localizedDescription
+                Haptics.failure()
             }
             working = false
+        }
+    }
+}
+
+/// 禁漫账号信息卡片：头像、用户名、等级、金币
+struct JMUserCard: View {
+    let user: JMUser
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Group {
+                if let avatar = user.avatarURL {
+                    PosterImage(url: avatar)
+                } else {
+                    AstraIcon("person.crop.circle.fill")
+                        .resizable()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 54, height: 54)
+            .clipShape(Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(user.username)
+                    .font(.headline)
+                HStack(spacing: 10) {
+                    if !user.levelName.isEmpty || user.level > 0 {
+                        AstraLabel(user.levelName.isEmpty ? "Lv.\(user.level)" : "Lv.\(user.level) \(user.levelName)", systemImage: "star.circle")
+                    }
+                    if !user.coin.isEmpty {
+                        AstraLabel(user.coin, systemImage: "bitcoinsign.circle")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+/// 云端收藏夹：按收藏夹分组浏览
+struct JMFavoritesView: View {
+    @State private var folders: [JMFolder] = []
+    @State private var folderID = "0"
+    @State private var sort = "mr"
+    @StateObject private var model = ComicListModel()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if !folders.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            TagChip(title: "全部", selected: folderID == "0") { folderID = "0" }
+                            ForEach(folders) { folder in
+                                TagChip(title: folder.name, selected: folderID == folder.id) { folderID = folder.id }
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
+                    .hideScrollIndicators()
+                }
+                if model.total > 0 {
+                    Text("共 \(model.total) 本")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal)
+                }
+                ComicGrid(model: model)
+            }
+            .padding(.vertical)
+        }
+        .overlay {
+            if model.items.isEmpty, !model.isLoading, model.error == nil {
+                EmptyStateView("收藏夹是空的", systemImage: "heart")
+            }
+        }
+        .navigationTitle("云端收藏")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // 不直接用 Picker：iOS 26 上它当工具栏按钮时会撑成一条长胶囊，文字还左右跳
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Picker("排序", selection: $sort) {
+                        Text("按收藏时间").tag("mr")
+                        Text("按更新时间").tag("mp")
+                    }
+                } label: {
+                    // 两个选项一样长，宽度不会变；fixedSize 防止被撑成一整条
+                    Text(sort == "mr" ? "按收藏时间" : "按更新时间")
+                        .fixedSize()
+                }
+            }
+        }
+        .task(id: folderID + sort) {
+            let folder = folderID, order = sort
+            model.loader = { page in
+                let result = try await JMClient.favorites(page: page, folderID: folder, sort: order)
+                if !result.folders.isEmpty {
+                    await MainActor.run { folders = result.folders }
+                }
+                return JMPage(comics: result.comics, total: result.total, redirectID: nil)
+            }
+            await model.reload()
         }
     }
 }
@@ -222,7 +471,7 @@ struct JMSettingsView: View {
 // MARK: - 规则管理
 
 struct RulesView: View {
-    @Environment(RuleStore.self) private var ruleStore
+    @EnvironmentObject private var ruleStore: RuleStore
     @State private var showRepo = false
     @State private var showImport = false
     @State private var showAddCMS = false
@@ -233,15 +482,14 @@ struct RulesView: View {
     var body: some View {
         List {
             if ruleStore.entries.isEmpty {
-                ContentUnavailableView {
-                    Label("还没有片源", systemImage: "puzzlepiece.extension")
-                } description: {
-                    Text("片源决定从哪些站点搜索和播放：Kazumi 规则用于番剧；采集站（苹果 CMS 接口）番剧、电影、剧集都能搜，可以单个添加，也可以导入订阅或 TVBox 配置")
-                } actions: {
+                EmptyStateView(
+                    "还没有片源", systemImage: "puzzlepiece.extension",
+                    description: Text("片源决定从哪些站点搜索和播放：Kazumi 规则用于番剧；采集站（苹果 CMS 接口）番剧、电影、剧集都能搜，可以单个添加，也可以导入订阅或 TVBox 配置")
+                ) {
                     Button("打开规则仓库") { showRepo = true }
-                        .buttonStyle(.glassProminent)
+                        .glassProminentButtonStyle()
                     Button("添加采集站") { showAddCMS = true }
-                        .buttonStyle(.glass)
+                        .glassButtonStyle()
                 }
             }
 
@@ -251,18 +499,18 @@ struct RulesView: View {
                         RuleRow(entry: entry, rank: index + 1)
                             .swipeActions(edge: .leading) {
                                 if index > 0 {
-                                    Button("置顶", systemImage: "arrow.up.to.line") {
+                                    Button("置顶", icon: "arrow.up.to.line") {
                                         withAnimation { ruleStore.moveToTop(entry.id) }
                                     }
                                     .tint(.orange)
                                 }
                             }
                             .contextMenu {
-                                Button("置顶", systemImage: "arrow.up.to.line") {
+                                Button("置顶", icon: "arrow.up.to.line") {
                                     withAnimation { ruleStore.moveToTop(entry.id) }
                                 }
                                 .disabled(index == 0)
-                                Button("移到最后", systemImage: "arrow.down.to.line") {
+                                Button("移到最后", icon: "arrow.down.to.line") {
                                     withAnimation { ruleStore.moveToBottom(entry.id) }
                                 }
                                 .disabled(index == ruleStore.entries.count - 1)
@@ -280,41 +528,41 @@ struct RulesView: View {
         .environment(\.editMode, $editMode)
         .navigationTitle("规则管理")
         .toolbar {
-            if !ruleStore.entries.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if !ruleStore.entries.isEmpty {
                     Button(editMode.isEditing ? "完成" : "排序") {
                         withAnimation { editMode = editMode.isEditing ? .inactive : .active }
                     }
-                    .fontWeight(editMode.isEditing ? .semibold : .regular)
+                    .fontWeightCompat(editMode.isEditing ? .semibold : .regular)
                 }
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Section("Kazumi 规则") {
-                        Button("从规则仓库添加", systemImage: "shippingbox") { showRepo = true }
+                        Button("从规则仓库添加", icon: "shippingbox") { showRepo = true }
                     }
                     Section("采集站") {
-                        Button("添加采集站", systemImage: "server.rack") { showAddCMS = true }
+                        Button("添加采集站", icon: "server.rack") { showAddCMS = true }
                         if hasCMS {
-                            Button("检测全部采集站", systemImage: "speedometer") {
+                            Button("检测全部采集站", icon: "speedometer") {
                                 Task { await ruleStore.testAllCMS() }
                             }
                         }
                     }
-                    Button("粘贴 / 订阅导入", systemImage: "doc.on.clipboard") { showImport = true }
+                    Button("粘贴 / 订阅导入", icon: "doc.on.clipboard") { showImport = true }
                 } label: {
-                    Image(systemName: "plus")
+                    AstraIcon("plus")
                 }
             }
         }
         .sheet(isPresented: $showRepo) {
-            NavigationStack { RuleRepoView() }
+            NavigationStackCompat { RuleRepoView() }
         }
         .sheet(isPresented: $showAddCMS) {
-            NavigationStack { AddCMSView() }
+            NavigationStackCompat { AddCMSView() }
         }
         .sheet(isPresented: $showImport) {
-            NavigationStack { ImportRulesView() }
+            NavigationStackCompat { ImportRulesView() }
         }
     }
 }
@@ -322,7 +570,7 @@ struct RulesView: View {
 private struct RuleRow: View {
     let entry: RuleStore.Entry
     let rank: Int
-    @Environment(RuleStore.self) private var ruleStore
+    @EnvironmentObject private var ruleStore: RuleStore
 
     var body: some View {
         HStack(spacing: 12) {
@@ -399,7 +647,7 @@ private struct Badge: View {
 // MARK: - 规则仓库
 
 struct RuleRepoView: View {
-    @Environment(RuleStore.self) private var ruleStore
+    @EnvironmentObject private var ruleStore: RuleStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var entries: [RepoEntry] = []
@@ -412,7 +660,7 @@ struct RuleRepoView: View {
         List {
             if let error {
                 Section {
-                    Label(error, systemImage: "exclamationmark.triangle")
+                    AstraLabel(error, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
                     Button("重试") { Task { await load() } }
                 }
@@ -452,7 +700,7 @@ struct RuleRepoView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("关闭", systemImage: "xmark") { dismiss() }
+                Button("关闭", icon: "xmark") { dismiss() }
             }
             ToolbarItem(placement: .primaryAction) {
                 Button("全部安装") { Task { await installAll() } }
@@ -475,7 +723,7 @@ struct RuleRepoView: View {
             Button(installed == nil ? "安装" : "更新") {
                 Task { await install(entry) }
             }
-            .buttonStyle(.glass)
+            .glassButtonStyle()
             .controlSize(.small)
         }
     }
@@ -521,11 +769,12 @@ struct RuleRepoView: View {
 // MARK: - 粘贴导入
 
 struct ImportRulesView: View {
-    @Environment(RuleStore.self) private var ruleStore
+    @EnvironmentObject private var ruleStore: RuleStore
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var message: String?
     @State private var importing = false
+    @State private var showFilePicker = false
 
     var body: some View {
         Form {
@@ -535,9 +784,10 @@ struct ImportRulesView: View {
                     .frame(minHeight: 200)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button("从剪贴板粘贴", systemImage: "doc.on.clipboard") {
+                Button("从剪贴板粘贴", icon: "doc.on.clipboard") {
                     text = UIPasteboard.general.string ?? ""
                 }
+                Button("从文件读取", icon: "doc") { showFilePicker = true }
             } footer: {
                 Text("""
                 支持：
@@ -558,11 +808,14 @@ struct ImportRulesView: View {
                 Section { Text(message).font(.footnote) }
             }
         }
+        .filePicker(isPresented: $showFilePicker) { data, _ in
+            text = TextDecoding.string(from: data)
+        }
         .navigationTitle("导入片源")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("取消", systemImage: "xmark") { dismiss() }
+                Button("取消", icon: "xmark") { dismiss() }
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("导入") { importSources() }
@@ -593,7 +846,7 @@ struct ImportRulesView: View {
 // MARK: - 添加采集站
 
 struct AddCMSView: View {
-    @Environment(RuleStore.self) private var ruleStore
+    @EnvironmentObject private var ruleStore: RuleStore
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var url = ""
@@ -605,7 +858,7 @@ struct AddCMSView: View {
         Form {
             Section {
                 TextField("名称（可选）", text: $name)
-                TextField("接口地址", text: $url, axis: .vertical)
+                GrowingTextField("接口地址", text: $url)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -618,7 +871,7 @@ struct AddCMSView: View {
                     test()
                 } label: {
                     HStack {
-                        Label("检测接口", systemImage: "speedometer")
+                        AstraLabel("检测接口", systemImage: "speedometer")
                         Spacer()
                         switch testState {
                         case .testing:
@@ -639,7 +892,7 @@ struct AddCMSView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("取消", systemImage: "xmark") { dismiss() }
+                Button("取消", icon: "xmark") { dismiss() }
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("添加") {
@@ -649,7 +902,7 @@ struct AddCMSView: View {
                 .disabled(!isValid)
             }
         }
-        .onChange(of: url) { testState = nil }
+        .onChangeCompat(of: url) { testState = nil }
     }
 
     private func test() {

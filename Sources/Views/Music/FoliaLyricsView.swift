@@ -2,12 +2,23 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// Folia 的歌词动画模式（名称和 folia-major 的中文界面一致）。
+/// 歌词特效：Folia 的动画模式（名称和 folia-major 的中文界面一致）、仿 Apple Music 的 AMLL，
+/// 以及移植自 Mineradio 的粒子特效（mr- 开头，菜单里放在二级菜单）。
 /// 心象（cadenza）、群唱（cappella）、静止（still）没有放进来：菜单项太多会超出一屏要滚动，按住拖选就失效了
 enum FoliaMode: String, CaseIterable, Identifiable {
     case classic, lumiere, tempera, sonnet, partita, fume, tilt, claddagh, monet, pendolo, diorama
+    case amll
+    case mrCover = "mr-cover", mrTunnel = "mr-tunnel", mrPlanet = "mr-planet", mrVinyl = "mr-vinyl"
+    case mrRiver = "mr-river", mrEclipse = "mr-eclipse", mrDrizzle = "mr-drizzle", mrFlock = "mr-flock", mrBloom = "mr-bloom"
 
     var id: String { rawValue }
+
+    static let folia: [FoliaMode] = [.classic, .lumiere, .tempera, .sonnet, .partita, .fume, .tilt, .claddagh, .monet, .pendolo, .diorama]
+    static let mineradio: [FoliaMode] = [.mrCover, .mrTunnel, .mrPlanet, .mrVinyl, .mrRiver, .mrEclipse, .mrDrizzle, .mrFlock, .mrBloom]
+
+    var isMineradio: Bool { rawValue.hasPrefix("mr-") }
+    /// 只有 Folia 自己的模式用得上「背景」设置
+    var isFolia: Bool { Self.folia.contains(self) }
 
     var name: String {
         switch self {
@@ -22,6 +33,16 @@ enum FoliaMode: String, CaseIterable, Identifiable {
         case .monet: return "莫奈"
         case .pendolo: return "时计"
         case .diorama: return "镜台"
+        case .amll: return "仿 Apple Music"
+        case .mrCover: return "封面粒子"
+        case .mrTunnel: return "滚筒"
+        case .mrPlanet: return "星球"
+        case .mrVinyl: return "唱片"
+        case .mrRiver: return "星河"
+        case .mrEclipse: return "月蚀圣环"
+        case .mrDrizzle: return "雨幕霓虹"
+        case .mrFlock: return "折光蝶群"
+        case .mrBloom: return "深海绽放"
         }
     }
 
@@ -38,6 +59,16 @@ enum FoliaMode: String, CaseIterable, Identifiable {
         case .monet: return "photo.artframe"
         case .pendolo: return "clock"
         case .diorama: return "cube.transparent"
+        case .amll: return "text.alignleft"
+        case .mrCover: return "square.grid.3x3"
+        case .mrTunnel: return "hurricane"
+        case .mrPlanet: return "globe.asia.australia"
+        case .mrVinyl: return "opticaldisc"
+        case .mrRiver: return "sparkle"
+        case .mrEclipse: return "moon.circle"
+        case .mrDrizzle: return "cloud.rain"
+        case .mrFlock: return "paperplane"
+        case .mrBloom: return "camera.macro"
         }
     }
 }
@@ -177,43 +208,26 @@ struct FoliaLyricsView: UIViewRepresentable {
     let clockRevision: Int
     var active = true
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(player: player)
+    /// 歌词动画的网页整个 App 只建一次：每次进音乐页都新建 WebView、重新加载十几 MB 的脚本和 WebGL，
+    /// 打开音乐页会明显卡一下。离开页面时只是把它从界面上拿下来（不在窗口里时动画自动暂停）
+    func makeCoordinator() -> Coordinator { Coordinator.shared }
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .clear
+        context.coordinator.attach(to: container)
+        return container
     }
 
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(FoliaSchemeHandler(), forURLScheme: "folia")
-        config.userContentController.add(WeakMessageHandler(context.coordinator), name: "folia")
-        config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
-        webView.scrollView.backgroundColor = .clear
-        webView.scrollView.isScrollEnabled = false
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
-        webView.scrollView.bounces = false
-        #if DEBUG
-        webView.isInspectable = true
-        #endif
-        context.coordinator.webView = webView
-        if let url = URL(string: "folia://app/folia-embed.html") {
-            webView.load(URLRequest(url: url))
-        }
-        return webView
-    }
-
-    func updateUIView(_ webView: WKWebView, context: Context) {
+    func updateUIView(_ container: UIView, context: Context) {
         context.coordinator.update(
             mode: mode, background: background, theme: theme,
             songRevision: songRevision, clockRevision: clockRevision, active: active
         )
     }
 
-    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-        coordinator.stop()
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "folia")
+    static func dismantleUIView(_ container: UIView, coordinator: Coordinator) {
+        coordinator.detach(from: container)
     }
 
     /// WKUserContentController 会强引用消息处理者，中间隔一层避免循环引用
@@ -231,8 +245,11 @@ struct FoliaLyricsView: UIViewRepresentable {
 
     @MainActor
     final class Coordinator {
+        static let shared = Coordinator(player: .shared)
+
         let player: MusicPlayer
-        weak var webView: WKWebView?
+        private(set) var webView: WKWebView?
+        private var createdAt = Date()
         private var ready = false
         private var mode: FoliaMode?
         private var background: FoliaBackground?
@@ -247,13 +264,61 @@ struct FoliaLyricsView: UIViewRepresentable {
             self.player = player
         }
 
+        func attach(to container: UIView) {
+            let started = Date()
+            let webView = self.webView ?? makeWebView()
+            webView.removeFromSuperview()
+            webView.frame = container.bounds
+            webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.addSubview(webView)
+            if ready {
+                // 离开期间歌曲、进度可能都变了，重新推一遍
+                pushAll()
+                startTimer()
+            }
+            Diag.log("音乐", "歌词动画挂上界面（\(ready ? "复用已加载的网页" : "等待网页加载")）用时 \(Int(Date().timeIntervalSince(started) * 1000))ms")
+        }
+
+        func detach(from container: UIView) {
+            guard let webView, webView.superview === container || webView.superview == nil else { return }
+            webView.removeFromSuperview()
+            stop()
+            Diag.log("音乐", "歌词动画离开界面")
+        }
+
+        private func makeWebView() -> WKWebView {
+            createdAt = Date()
+            let config = WKWebViewConfiguration()
+            config.setURLSchemeHandler(FoliaSchemeHandler(), forURLScheme: "folia")
+            config.userContentController.add(WeakMessageHandler(self), name: "folia")
+            config.allowsInlineMediaPlayback = true
+            config.mediaTypesRequiringUserActionForPlayback = []
+            let webView = WKWebView(frame: .zero, configuration: config)
+            webView.isOpaque = false
+            webView.backgroundColor = .clear
+            webView.scrollView.backgroundColor = .clear
+            webView.scrollView.isScrollEnabled = false
+            webView.scrollView.contentInsetAdjustmentBehavior = .never
+            webView.scrollView.bounces = false
+            #if DEBUG
+            if #available(iOS 16.4, *) { webView.isInspectable = true }
+            #endif
+            self.webView = webView
+            if let url = URL(string: "folia://app/folia-embed.html") {
+                webView.load(URLRequest(url: url))
+            }
+            Diag.log("音乐", "新建歌词动画 WebView，开始加载 Folia")
+            return webView
+        }
+
         func receive(_ body: Any) {
             guard let message = body as? [String: Any], let type = message["type"] as? String else { return }
             switch type {
             case "ready":
                 ready = true
+                Diag.log("音乐", "Folia 网页就绪，加载用时 \(Int(Date().timeIntervalSince(createdAt) * 1000))ms")
                 pushAll()
-                startTimer()
+                if webView?.window != nil { startTimer() }
             case "seek":
                 if let time = message["time"] as? Double { player.seek(to: time) }
             case "log":

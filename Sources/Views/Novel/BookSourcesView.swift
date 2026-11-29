@@ -2,10 +2,11 @@ import SwiftUI
 
 /// 书源管理：导入、启用、排序、检测
 struct BookSourcesView: View {
-    @State private var store = BookSourceStore.shared
+    @ObservedObject private var store = BookSourceStore.shared
     @State private var query = ""
     @State private var group = ""
     @State private var showImport = false
+    @State private var showFilePicker = false
     @State private var message: String?
     @State private var health: [String: SourceHealth] = [:]
     @State private var checking = false
@@ -36,13 +37,13 @@ struct BookSourcesView: View {
             if store.sources.isEmpty, store.isLoaded {
                 Section {
                     VStack(alignment: .leading, spacing: 10) {
-                        Label("还没有书源", systemImage: "text.book.closed")
+                        AstraLabel("还没有书源", systemImage: "text.book.closed")
                             .font(.headline)
                         Text("小说内容全部来自你导入的书源。支持「阅读」（Legado 3.x）格式：书源 JSON、JSON 地址，或者 legado:// 一键导入链接。")
                             .font(.callout)
                             .foregroundStyle(.secondary)
-                        Button("导入书源", systemImage: "square.and.arrow.down") { showImport = true }
-                            .buttonStyle(.glassProminent)
+                        Button("导入书源", icon: "square.and.arrow.down") { showImport = true }
+                            .glassProminentButtonStyle()
                     }
                     .padding(.vertical, 6)
                 }
@@ -65,13 +66,27 @@ struct BookSourcesView: View {
         .overlay {
             if !store.isLoaded { ProgressView() }
         }
+        .refreshable {
+            guard !store.subscriptions.isEmpty else { return }
+            Haptics.tap()
+            do {
+                message = try await store.refreshSubscriptions()
+                Haptics.success()
+            } catch {
+                message = "更新失败：\(error.localizedDescription)"
+                Haptics.failure()
+            }
+        }
         .searchable(text: $query, prompt: "书源名称或地址")
         .navigationTitle("书源")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    Button("导入书源", systemImage: "square.and.arrow.down") { showImport = true }
-                    Button("从剪贴板导入", systemImage: "doc.on.clipboard") { importClipboard() }
+                    Button("导入书源", icon: "square.and.arrow.down") { showImport = true }
+                    Button("从文件导入", icon: "doc") { showFilePicker = true }
+                    Button("更新订阅（\(store.subscriptions.count)）", icon: "arrow.clockwise") { refreshAll() }
+                        .disabled(store.subscriptions.isEmpty)
+                    Button("从剪贴板导入", icon: "doc.on.clipboard") { importClipboard() }
                     Divider()
                     if !store.groups.isEmpty {
                         Picker("分组", selection: $group) {
@@ -79,17 +94,17 @@ struct BookSourcesView: View {
                             ForEach(store.groups, id: \.self) { Text($0).tag($0) }
                         }
                     }
-                    Button("检测当前列表", systemImage: "checkmark.seal") { Task { await checkAll() } }
+                    Button("检测当前列表", icon: "checkmark.seal") { Task { await checkAll() } }
                         .disabled(checking || filtered.isEmpty)
-                    Button("全部启用", systemImage: "checkmark.circle") { store.setEnabled(Set(filtered.map(\.id)), true) }
-                    Button("全部停用", systemImage: "circle") { store.setEnabled(Set(filtered.map(\.id)), false) }
-                    Button("删除失效书源", systemImage: "trash", role: .destructive) { deleteFailed() }
+                    Button("全部启用", icon: "checkmark.circle") { store.setEnabled(Set(filtered.map(\.id)), true) }
+                    Button("全部停用", icon: "circle") { store.setEnabled(Set(filtered.map(\.id)), false) }
+                    Button("删除失效书源", icon: "trash", role: .destructive) { deleteFailed() }
                         .disabled(!health.values.contains { if case .failed = $0 { return true } else { return false } })
                 } label: {
-                    Image(systemName: "plus")
+                    AstraIcon("plus")
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
                 EditButton()
             }
         }
@@ -98,6 +113,10 @@ struct BookSourcesView: View {
                 showImport = false
                 Task { await runImport(text) }
             }
+        }
+        .filePicker(isPresented: $showFilePicker) { data, _ in
+            let text = TextDecoding.string(from: data)
+            Task { await runImport(text) }
         }
         .alert("书源", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") { message = nil }
@@ -115,7 +134,7 @@ struct BookSourcesView: View {
                         .font(.body)
                         .lineLimit(1)
                     if source.hasExplore {
-                        Image(systemName: "safari")
+                        AstraIcon("safari", pointSize: 11)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -139,10 +158,21 @@ struct BookSourcesView: View {
             Toggle("", isOn: Binding(get: { source.enabled }, set: { _ in store.toggle(source.id) }))
                 .labelsHidden()
         }
+        .swipeActions(edge: .leading) {
+            if store.subscription(of: source) != nil {
+                Button("更新", icon: "arrow.clockwise") { refresh(source) }
+                    .tint(.blue)
+            }
+            Button("检测", icon: "checkmark.seal") { Task { await check([source]) } }
+                .tint(.green)
+        }
         .contextMenu {
-            Button("置顶", systemImage: "arrow.up.to.line") { store.moveToTop(source.id) }
-            Button("检测", systemImage: "checkmark.seal") { Task { await check([source]) } }
-            Button("删除", systemImage: "trash", role: .destructive) { store.delete([source.id]) }
+            Button("置顶", icon: "arrow.up.to.line") { store.moveToTop(source.id) }
+            if store.subscription(of: source) != nil {
+                Button("从订阅更新", icon: "arrow.clockwise") { refresh(source) }
+            }
+            Button("检测", icon: "checkmark.seal") { Task { await check([source]) } }
+            Button("删除", icon: "trash", role: .destructive) { store.delete([source.id]) }
         }
     }
 
@@ -151,6 +181,32 @@ struct BookSourcesView: View {
             message = try await store.importText(text)
         } catch {
             message = "导入失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func refreshAll() {
+        Haptics.tap()
+        Task {
+            do {
+                message = try await store.refreshSubscriptions()
+                Haptics.success()
+            } catch {
+                message = "更新失败：\(error.localizedDescription)"
+                Haptics.failure()
+            }
+        }
+    }
+
+    private func refresh(_ source: BookSource) {
+        Haptics.tap()
+        Task {
+            do {
+                message = try await store.refresh(source)
+                Haptics.success()
+            } catch {
+                message = "更新失败：\(error.localizedDescription)"
+                Haptics.failure()
+            }
         }
     }
 
@@ -193,7 +249,7 @@ struct BookSourcesView: View {
         let key = source.ruleSearch.checkKeyWord.isEmpty ? "我的" : source.ruleSearch.checkKeyWord
         let env = EngineEnv()
         let timer = Task {
-            try? await Task.sleep(for: .seconds(20))
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
             env.token.cancel()
         }
         defer { timer.cancel() }
@@ -221,7 +277,7 @@ struct BookSourceImportView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        NavigationStackCompat {
             Form {
                 Section {
                     TextEditor(text: $text)
@@ -237,7 +293,7 @@ struct BookSourceImportView: View {
                                     .allowsHitTesting(false)
                             }
                         }
-                    Button("粘贴剪贴板", systemImage: "doc.on.clipboard") {
+                    Button("粘贴剪贴板", icon: "doc.on.clipboard") {
                         text = UIPasteboard.general.string ?? text
                     }
                 } footer: {
@@ -247,10 +303,10 @@ struct BookSourceImportView: View {
             .navigationTitle("导入书源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     Button("取消") { dismiss() }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("导入") { onImport(text) }
                         .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -261,8 +317,8 @@ struct BookSourceImportView: View {
 
 /// 设置页里的「小说」分组
 struct NovelSettingsSection: View {
-    @State private var store = BookSourceStore.shared
-    @State private var settings = ReaderSettingsStore.shared
+    @ObservedObject private var store = BookSourceStore.shared
+    @ObservedObject private var settings = ReaderSettingsStore.shared
     @State private var cacheSize: Int64 = 0
     @State private var showReaderSettings = false
 
@@ -271,32 +327,30 @@ struct NovelSettingsSection: View {
             NavigationLink {
                 BookSourcesView()
             } label: {
-                LabeledContent {
+                LabeledRow {
                     Text(store.isLoaded ? "\(store.searchable.count) / \(store.sources.count)" : "")
                 } label: {
-                    Label("书源管理", systemImage: "text.book.closed")
+                    AstraLabel("书源管理", systemImage: "text.book.closed")
                 }
             }
             Button {
                 showReaderSettings = true
             } label: {
-                Label("阅读排版", systemImage: "textformat.size")
+                AstraLabel("阅读排版", systemImage: "textformat.size")
             }
             .foregroundStyle(.primary)
             Button(role: .destructive) {
                 NovelLibrary.clearCache()
                 cacheSize = 0
             } label: {
-                LabeledContent {
+                LabeledRow {
                     Text(ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file))
                 } label: {
-                    Label("清除已缓存的章节", systemImage: "trash")
+                    AstraLabel("清除已缓存的章节", systemImage: "trash")
                 }
             }
         } header: {
             Text("小说")
-        } footer: {
-            Text("兼容「阅读」（Legado）的书源格式，书源需要自己导入。读过的章节会缓存在本机，方便离线看。")
         }
         .task {
             await store.load()
@@ -304,7 +358,7 @@ struct NovelSettingsSection: View {
         }
         .sheet(isPresented: $showReaderSettings) {
             ReaderSettingsSheet(store: settings)
-                .presentationDetents([.medium, .large])
+                .sheetDetents([.medium, .large])
         }
     }
 }
