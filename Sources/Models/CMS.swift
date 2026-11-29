@@ -546,6 +546,9 @@ enum AppSettings {
     static let hlsAdFilterKey = "hlsAdFilter"
     static let contentModeKey = "contentMode"
     static let defaultPlaybackSpeedKey = "mpvDefaultSpeed"
+    /// 实验：mpv 输出真 HDR（EDR 图层 + PQ 交换链），关掉就是色调映射成 SDR
+    static let mpvHDROutputKey = "mpvHDROutputExperimental"
+    static var mpvHDROutput: Bool { UserDefaults.standard.bool(forKey: mpvHDROutputKey) }
 
     static var filterAdult: Bool {
         UserDefaults.standard.object(forKey: filterAdultKey) as? Bool ?? true

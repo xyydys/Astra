@@ -492,6 +492,9 @@ struct MPVStats: Sendable, Equatable {
     /// pq / hlg 是 HDR
     var gamma = ""
     var pixelFormat = ""
+    /// 实际输出到屏幕的色彩（pq 就是在输出 HDR，srgb / bt.1886 等是 SDR）
+    var targetGamma = ""
+    var targetPrimaries = ""
 
     var speedText: String { String(format: "%.1f MB/s", speed / 1_048_576) }
     /// 流畅播放需要的网速
@@ -504,6 +507,10 @@ struct MPVStats: Sendable, Equatable {
     var summary: String {
         var parts = ["网速 \(speedText)", "需要 \(neededText)", String(format: "缓冲 %.0f 秒", buffered), decoderText]
         if width > 0 { parts.append("\(codec.uppercased()) \(width)×\(height) \(pixelFormat)\(gamma == "pq" || gamma == "hlg" ? " HDR" : "")") }
+        if !targetGamma.isEmpty {
+            let hdr = targetGamma == "pq" || targetGamma == "hlg"
+            parts.append("输出 \(targetPrimaries) / \(targetGamma)\(hdr ? "（HDR）" : "（SDR）")")
+        }
         parts.append(String(format: "帧率 %.2f / 屏幕 %.0f", fps, displayFPS))
         parts.append("丢帧 \(dropped) / 解码丢帧 \(decoderDropped)")
         parts.append(String(format: "音画差 %.3f 秒", avsync))
@@ -568,8 +575,10 @@ private final class MPVCore: @unchecked Sendable {
         let shaderCache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("mpv-shaders")
         let subtitleFonts = Bundle.main.bundleURL.appendingPathComponent("SubtitleFonts")
         try? FileManager.default.createDirectory(at: shaderCache, withIntermediateDirectories: true)
-        let options: [(String, String)] = [
-            // 手机上用轻量的画面处理（缩放、HDR 峰值检测等），4K 片源也不吃力
+        let hdrOutput = AppSettings.mpvHDROutput
+        Self.configureHDR(layer, enabled: hdrOutput)
+        var options: [(String, String)] = [
+            // 手机上用轻量的画面处理（简单缩放、关掉 HDR 峰值检测等），4K 片源也不吃力
             ("profile", "fast"),
             ("vo", "gpu-next"),
             ("gpu-api", "vulkan"),
@@ -609,8 +618,16 @@ private final class MPVCore: @unchecked Sendable {
             ("gpu-shader-cache", "yes"),
             ("gpu-shader-cache-dir", shaderCache.path),
         ]
+        // mpv 0.41 起 target-colorspace-hint 默认 auto；关闭实验时明确设成 no，保证稳定输出 SDR
+        options.append(("target-colorspace-hint", hdrOutput ? "yes" : "no"))
+        if hdrOutput {
+            // 实验：让 libplacebo 按片源请求 HDR10 (PQ) 交换链，不再色调映射成 SDR；
+            // fast 档会关掉峰值检测，这里重新打开（必须放在 profile 之后才能覆盖）
+            options.append(("hdr-compute-peak", "yes"))
+        }
         for (name, value) in options { mpv_set_option_string(created, name, value) }
         mpv_request_log_messages(created, "info")
+        appendLog("HDR 输出实验：\(hdrOutput ? "开（EDR / PQ 交换链）" : "关（色调映射成 SDR）")")
         guard mpv_initialize(created) >= 0 else {
             mpv_terminate_destroy(created)
             handle = nil
@@ -697,6 +714,13 @@ private final class MPVCore: @unchecked Sendable {
         }
     }
 
+    /// EDR：图层允许超过 SDR 白点的亮度（iOS 16+）。像素格式和色彩空间由 MoltenVK 按交换链格式设置
+    private static func configureHDR(_ layer: CAMetalLayer, enabled: Bool) {
+        if #available(iOS 16.0, *) {
+            layer.wantsExtendedDynamicRangeContent = enabled
+        }
+    }
+
     func readStats(_ completion: @escaping @Sendable (MPVStats) -> Void) {
         queue.async { [self] in
             guard handle != nil else { return }
@@ -729,6 +753,8 @@ private final class MPVCore: @unchecked Sendable {
         stats.avsync = Double(string("avsync") ?? "") ?? 0
         stats.gamma = string("video-params/gamma") ?? ""
         stats.pixelFormat = string("video-params/hw-pixelformat") ?? string("video-params/pixelformat") ?? ""
+        stats.targetGamma = string("video-target-params/gamma") ?? ""
+        stats.targetPrimaries = string("video-target-params/primaries") ?? ""
         return stats
     }
 

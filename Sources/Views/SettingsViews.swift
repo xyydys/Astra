@@ -7,6 +7,7 @@ struct SettingsView: View {
     @AppStorage(AppSettings.hlsAdFilterKey) private var hlsAdFilter = true
     @AppStorage(AppSettings.filterAdultKey) private var filterAdult = true
     @AppStorage(AppSettings.defaultPlaybackSpeedKey) private var defaultPlaybackSpeed = 1.0
+    @AppStorage(AppSettings.mpvHDROutputKey) private var mpvHDROutput = false
     @State private var appIcon = AppIconOption.current
     @AppStorage(AppAccent.key) private var accentHex = ""
     @AppStorage(ContentModeMenu.nativeKey) private var nativeModeMenu = false
@@ -102,8 +103,14 @@ struct SettingsView: View {
                     AstraLabel("跳过视频内广告", systemImage: "forward.frame")
                 }
                 .selectionFeedback(trigger: hlsAdFilter)
+                Toggle(isOn: $mpvHDROutput) {
+                    AstraLabel("HDR 输出（实验）", systemImage: "sun.max")
+                }
+                .selectionFeedback(trigger: mpvHDROutput)
             } header: {
                 Text("播放")
+            } footer: {
+                Text("打开后 HDR 片源按 HDR 输出到屏幕（需要 iOS 16 及支持 HDR 的屏幕），关闭则色调映射成 SDR。下次打开视频生效；播放信息里的「输出」一项显示实际是 HDR 还是 SDR。")
             }
 
             Section {
