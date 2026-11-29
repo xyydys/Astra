@@ -151,7 +151,8 @@ struct RootView: View {
         }
     }
 
-    // 强调色仅用于页面内容，不设置 TabView 或窗口的 tint。
+    // 强调色用于页面内容和底栏选中图标（TabView 自身的 tint），不设置窗口的 tint，
+    // 以免首页玻璃菜单等 UIKit 控件跟着变色。
     private func withContentAccent<Content: View>(_ content: Content) -> some View {
         content
             .tint(AppAccent.color(accentHex))
@@ -168,6 +169,7 @@ struct RootView: View {
             Tab("我的", image: AstraGlyph.assetName("person.crop.circle"), value: AppTab.settings) { withContentAccent(settingsTab) }
             Tab("搜索", image: AstraGlyph.assetName("magnifyingglass"), value: AppTab.search, role: .search) { withContentAccent(searchTab) }
         }
+        .tint(AppAccent.color(accentHex))
         .tabBarMinimizeOnScroll()
     }
 
@@ -190,6 +192,8 @@ struct RootView: View {
                 .tabItem { Label("搜索", image: AstraGlyph.assetName("magnifyingglass")) }
                 .tag(AppTab.search)
         }
+        .tint(AppAccent.color(accentHex))
+        .accentColor(AppAccent.color(accentHex))
     }
 
     private var homeTab: some View {
