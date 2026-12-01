@@ -23,18 +23,40 @@ struct SettingsView: View {
     var body: some View {
         List {
             Section {
-                NavigationLink {
-                    PromoListView()
-                } label: {
+                HStack(spacing: 12) {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("更多插件")
-                            Text("作者做的其他插件")
+                            Text("作者做的其他作品")
+                                .font(.caption)
+                        }
+                    } icon: {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Text("即将推出")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.14), in: Capsule())
+                }
+                .foregroundStyle(.secondary)
+                .opacity(0.65)
+
+                NavigationLink {
+                    DonateView()
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("赞赏作者")
+                            Text("请作者喝杯咖啡，有空就更")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     } icon: {
-                        Image(systemName: "sparkles")
+                        Image(systemName: "cup.and.saucer.fill")
                     }
                 }
             }
@@ -171,24 +193,62 @@ struct SettingsView: View {
 
             Section {
                 LabeledRow("版本", value: version)
-                Link(destination: URL(string: "https://github.com/Predidit/Kazumi")!) {
-                    Label("Kazumi 原项目", systemImage: "arrow.up.right.square")
-                }
-                Link(destination: URL(string: "https://github.com/LibreSpark/LibreTV")!) {
-                    Label("LibreTV（影视模式参考）", systemImage: "arrow.up.right.square")
-                }
                 Link(destination: URL(string: "https://bgm.tv")!) {
                     Label("Bangumi 番组计划", systemImage: "arrow.up.right.square")
                 }
             } header: {
                 Text("关于")
+            }
+
+            Section {
+                ForEach(Self.acknowledgements) { item in
+                    Link(destination: item.url) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name)
+                                    .foregroundStyle(.primary)
+                                Text(item.role)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            } header: {
+                Text("开源致谢")
             } footer: {
-                Text("Astra 是 Kazumi 的 SwiftUI 移植版，规则格式与原版兼容，按 GPL-3.0 协议开源。影视模式参考 LibreTV 的思路用 Swift 重新实现。番剧信息来自 Bangumi，影视推荐来自豆瓣。应用本身不提供任何视频内容。")
+                Text("Astra 按 GPL-3.0 协议开源。歌词动画来自 Folia 与 AMLL（AGPL-3.0），粒子特效移植自 Mineradio（GPL-3.0，名称与视觉设计归其作者所有）；网易云账号接口参考 Kumone（LGPL-3.0）；视频播放内核使用 MPVKit 的 LGPL 版本，字幕字体采用 Noto Sans SC 子集（SIL OFL 1.1）；内置 Node.js 运行时基于 nodejs-mobile（MIT）。番剧信息来自 Bangumi，影视推荐来自豆瓣。应用本身不提供任何内容。")
             }
         }
         .navigationTitle("我的")
         .onAppear { appIcon = .current }
     }
+
+    private struct Acknowledgement: Identifiable {
+        let name: String
+        let role: String
+        let url: URL
+        var id: String { name }
+    }
+
+    /// 架构、引擎与基础库致谢（对照仓库 README，不包含片源 / 资源配置类仓库）
+    private static let acknowledgements: [Acknowledgement] = [
+        Acknowledgement(name: "Kazumi", role: "番剧模块原型与规则架构", url: URL(string: "https://github.com/Predidit/Kazumi")!),
+        Acknowledgement(name: "LibreTV", role: "影视模块思路参考", url: URL(string: "https://github.com/LibreSpark/LibreTV")!),
+        Acknowledgement(name: "阅读 Legado", role: "小说书源格式与规则引擎架构", url: URL(string: "https://github.com/gedoor/legado")!),
+        Acknowledgement(name: "洛雪音乐 LX Music", role: "音乐自定义音源规范", url: URL(string: "https://github.com/lyswhut/lx-music-desktop")!),
+        Acknowledgement(name: "Folia", role: "歌词动画与排版特效", url: URL(string: "https://github.com/chthollyphile/folia-major")!),
+        Acknowledgement(name: "AMLL（Apple Music-like Lyrics）", role: "仿 Apple Music 歌词动效", url: URL(string: "https://github.com/amll-dev/applemusic-like-lyrics")!),
+        Acknowledgement(name: "Mineradio", role: "音乐页粒子特效与视觉参考", url: URL(string: "https://github.com/XxHuberrr/Mineradio")!),
+        Acknowledgement(name: "Kumone", role: "网易云账号接口参考", url: URL(string: "https://github.com/missuo/kumone")!),
+        Acknowledgement(name: "SwiftSoup", role: "HTML 解析库", url: URL(string: "https://github.com/scinfu/SwiftSoup")!),
+        Acknowledgement(name: "mpv / MPVKit", role: "视频播放内核（LGPL）", url: URL(string: "https://github.com/mpvkit/MPVKit")!),
+        Acknowledgement(name: "nodejs-mobile", role: "内置 Node.js 运行时", url: URL(string: "https://github.com/nodejs-mobile/nodejs-mobile")!),
+    ]
 }
 
 // MARK: - 禁漫天堂
