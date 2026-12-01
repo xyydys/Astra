@@ -70,10 +70,11 @@ struct DonateView: View {
 
     @State private var channel: Channel = .wechat
     @State private var toastMessage: String?
+    @Namespace private var glassSpace
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 22) {
+            VStack(spacing: 20) {
                 heroHeader
                 channelSwitcher
                 qrCard
@@ -81,115 +82,139 @@ struct DonateView: View {
                 footnote
             }
             .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 32)
+            .padding(.top, 8)
+            .padding(.bottom, 36)
         }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .background(ambientBackground)
         .navigationTitle("赞赏作者")
         .navigationBarTitleDisplayMode(.inline)
         .toast($toastMessage)
     }
 
+    // MARK: 背景：柔和的品牌色光晕，让液态玻璃有内容可以折射
+
+    private var ambientBackground: some View {
+        ZStack {
+            Color(uiColor: .systemGroupedBackground)
+            Circle()
+                .fill(channel.accent.opacity(0.28))
+                .frame(width: 340, height: 340)
+                .blur(radius: 90)
+                .offset(x: -120, y: -260)
+            Circle()
+                .fill(channel.accent.opacity(0.18))
+                .frame(width: 300, height: 300)
+                .blur(radius: 100)
+                .offset(x: 140, y: 40)
+            Circle()
+                .fill(Color.orange.opacity(0.10))
+                .frame(width: 260, height: 260)
+                .blur(radius: 90)
+                .offset(x: -100, y: 320)
+        }
+        .animation(.easeInOut(duration: 0.45), value: channel)
+        .ignoresSafeArea()
+    }
+
     // MARK: 顶部寄语
 
     private var heroHeader: some View {
-        VStack(spacing: 8) {
-            ZStack {
-                Circle()
-                    .fill(channel.accent.opacity(0.14))
-                    .frame(width: 58, height: 58)
-                Image(systemName: "cup.and.saucer.fill")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(channel.accent)
+        VStack(spacing: 12) {
+            Image(systemName: "cup.and.saucer.fill")
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(channel.accent)
+                .frame(width: 66, height: 66)
+                .donateGlass(tint: channel.accent.opacity(0.18), in: Circle())
+                .animation(.easeInOut(duration: 0.25), value: channel)
+
+            VStack(spacing: 6) {
+                Text("“蟹蟹✧٩(´ω`*)و✧有空就更”")
+                    .font(.title3.weight(.semibold))
+                    .multilineTextAlignment(.center)
+
+                Text("Astra 完全免费且开源。如果它陪你度过了不少时光，欢迎请作者喝杯咖啡。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
             }
-            .animation(.easeInOut(duration: 0.25), value: channel)
-
-            Text("“蟹蟹✧٩(´ω`*)و✧有空就更”")
-                .font(.headline)
-                .multilineTextAlignment(.center)
-
-            Text("Astra 完全免费且开源，如果觉得好用，欢迎请作者喝杯咖啡。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 12)
         }
-        .padding(.top, 4)
+        .padding(.top, 6)
     }
 
-    // MARK: 渠道切换
+    // MARK: 渠道切换：玻璃胶囊 + 跟随选中项流动的着色玻璃
 
     private var channelSwitcher: some View {
-        HStack(spacing: 6) {
-            ForEach(Channel.allCases) { item in
-                let selected = channel == item
-                Button {
-                    Haptics.tap()
-                    withAnimation(.snappyCompat) { channel = item }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: item.symbol)
-                            .font(.subheadline.weight(.semibold))
-                        Text(item.title)
-                            .font(.subheadline.weight(.semibold))
+        GlassGroup(spacing: 8) {
+            HStack(spacing: 4) {
+                ForEach(Channel.allCases) { item in
+                    let selected = channel == item
+                    Button {
+                        Haptics.tap()
+                        withAnimation(.snappyCompat) { channel = item }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: item.symbol)
+                            Text(item.title)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .foregroundStyle(selected ? Color.white : Color.primary)
+                        .background {
+                            if selected {
+                                Capsule()
+                                    .fill(LinearGradient(colors: [item.accent.opacity(0.85), item.accent], startPoint: .top, endPoint: .bottom))
+                                    .matchedGeometryEffect(id: "donate.channel", in: glassSpace)
+                                    .shadow(color: item.accent.opacity(0.35), radius: 10, y: 4)
+                            }
+                        }
+                        .contentShape(Capsule())
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .foregroundStyle(selected ? Color.white : Color.primary)
-                    .background(
-                        selected ? AnyShapeStyle(item.accent) : AnyShapeStyle(Color.clear),
-                        in: Capsule()
-                    )
-                    .contentShape(Capsule())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(5)
+            .donateGlass(interactive: true, in: Capsule())
         }
-        .padding(4)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-        .overlay(Capsule().stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
     }
 
-    // MARK: 美化二维码卡片
+    // MARK: 二维码玻璃卡片
 
     private var qrCard: some View {
-        VStack(spacing: 16) {
-            HStack(spacing: 6) {
+        let cardShape = RoundedRectangle(cornerRadius: 34, style: .continuous)
+        return VStack(spacing: 18) {
+            HStack(spacing: 7) {
                 Circle()
                     .fill(channel.accent)
                     .frame(width: 8, height: 8)
                 Text(channel.badgeText)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 6)
-            .background(channel.accent.opacity(0.11), in: Capsule())
+            .padding(.vertical, 7)
+            .donateGlass(tint: channel.accent.opacity(0.16), in: Capsule())
 
+            // 二维码底板保持纯白，保证任何扫码器都能稳定识别
             ZStack {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .fill(Color.white)
-                    .shadow(color: channel.accent.opacity(0.14), radius: 16, y: 6)
-
+                    .shadow(color: Color.black.opacity(0.10), radius: 18, y: 8)
                 if let uiImage = UIImage(named: channel.assetName) {
                     Image(uiImage: uiImage)
                         .resizable()
                         .interpolation(.high)
                         .scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .padding(10)
+                        .padding(12)
                 }
             }
             .aspectRatio(1, contentMode: .fit)
-            .frame(maxWidth: 268)
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(channel.accent.opacity(0.22), lineWidth: 1)
-            )
+            .frame(maxWidth: 260)
             .id(channel)
             .transition(.opacity.combined(with: .scale(scale: 0.96)))
 
-            Text(channel.scanHint)
+            Label(channel.scanHint, systemImage: "qrcode.viewfinder")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -197,93 +222,59 @@ struct DonateView: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 20)
         .padding(.vertical, 24)
-        .background(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                .overlay(
-                    LinearGradient(
-                        colors: [channel.accent.opacity(0.09), Color.clear],
-                        startPoint: .top,
-                        endPoint: .center
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
-        )
+        .donateGlass(in: cardShape)
         .animation(.snappyCompat, value: channel)
     }
 
-    // MARK: 操作按钮
+    // MARK: 操作按钮：主操作用强调色玻璃，次操作用透明玻璃
 
     private var actionButtons: some View {
-        VStack(spacing: 12) {
-            if channel == .alipay {
-                Button {
-                    openChannelApp()
-                } label: {
-                    Label("打开支付宝赞赏", systemImage: "arrow.up.forward.app.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .foregroundStyle(.white)
-                        .background(channel.accent, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
+        let primary: (title: String, icon: String, action: () -> Void) = channel == .alipay
+            ? ("打开支付宝赞赏", "arrow.up.forward.app.fill", openChannelApp)
+            : ("保存赞赏码到相册", "square.and.arrow.down.fill", saveQRToPhotos)
+        let secondary: (title: String, icon: String, action: () -> Void) = channel == .alipay
+            ? ("保存收款码到相册", "square.and.arrow.down", saveQRToPhotos)
+            : ("打开微信扫一扫", "arrow.up.forward.app", openChannelApp)
 
-                Button {
-                    saveQRToPhotos()
-                } label: {
-                    Label("保存收款码到相册", systemImage: "square.and.arrow.down")
-                        .font(.subheadline.weight(.medium))
+        return GlassGroup(spacing: 12) {
+            VStack(spacing: 12) {
+                Button(action: primary.action) {
+                    Label(primary.title, systemImage: primary.icon)
+                        .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .foregroundStyle(.primary)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                        .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
-                        .contentShape(Capsule())
+                        .padding(.vertical, 6)
                 }
-                .buttonStyle(.plain)
-            } else {
-                Button {
-                    saveQRToPhotos()
-                } label: {
-                    Label("保存赞赏码到相册", systemImage: "square.and.arrow.down.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .foregroundStyle(.white)
-                        .background(channel.accent, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
+                .glassProminentButtonStyle()
+                .controlSize(.large)
+                .tint(channel.accent)
 
-                Button {
-                    openChannelApp()
-                } label: {
-                    Label("打开微信扫一扫", systemImage: "arrow.up.forward.app")
-                        .font(.subheadline.weight(.medium))
+                Button(action: secondary.action) {
+                    Label(secondary.title, systemImage: secondary.icon)
+                        .font(.body.weight(.medium))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .foregroundStyle(.primary)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                        .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
-                        .contentShape(Capsule())
+                        .padding(.vertical, 6)
                 }
-                .buttonStyle(.plain)
+                .glassButtonStyle()
+                .controlSize(.large)
+                .tint(.primary)
             }
         }
+        .animation(.snappyCompat, value: channel)
     }
 
     private var footnote: some View {
-        Text("仅一台手机时：微信可先点击「保存赞赏码到相册」，再打开微信「扫一扫」从右上角相册选取；支付宝可直接点击上方按钮跳转。赞赏纯属自愿，非常感谢你的支持。")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 8)
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "info.circle")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(channel.accent)
+            Text("只有一台手机时：微信可先「保存赞赏码到相册」，再打开微信「扫一扫」从右上角相册选取；支付宝可直接点击上方按钮跳转。赞赏纯属自愿，非常感谢你的支持。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .donateGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     // MARK: 动作
@@ -379,6 +370,28 @@ struct DonateView: View {
                 .paragraphStyle: quoteStyle,
             ]
             sub.draw(in: CGRect(x: 120, y: 1144, width: 840, height: 40), withAttributes: subAttrs)
+        }
+    }
+}
+
+// MARK: - 赞赏页玻璃
+
+private extension View {
+    /// iOS 26 用系统液态玻璃（可带品牌色着色）；旧系统退回毛玻璃材质加细描边
+    @ViewBuilder
+    func donateGlass<S: Shape>(tint: Color? = nil, interactive: Bool = false, in shape: S) -> some View {
+        if #available(iOS 26, *) {
+            let base: Glass = tint.map { Glass.regular.tint($0) } ?? .regular
+            glassEffect(interactive ? base.interactive() : base, in: shape)
+        } else {
+            self
+                .background {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        if let tint { shape.fill(tint) }
+                    }
+                }
+                .overlay(shape.stroke(Color.white.opacity(0.18), lineWidth: 0.6))
         }
     }
 }
