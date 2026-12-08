@@ -5,7 +5,7 @@
 set -euo pipefail
 
 FOLIA_REPO="https://github.com/chthollyphile/folia-major.git"
-FOLIA_COMMIT="26c57f9b1b26b402a09e8943171a332215418ce6"
+FOLIA_COMMIT="2ac1f6262d2f9f342217ea7a0b3df5bf63c9f72b"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 HERE="$ROOT/Tools/FoliaEmbed"
@@ -54,7 +54,7 @@ echo "==> npm ci"
 (cd "$WORK" && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund --loglevel=error)
 
 # Apple Music 风格歌词用的 AMLL 核心库（AGPL-3.0）；three.js 用 Folia 自带的版本（Mineradio 特效用）
-AMLL_CORE="@applemusic-like-lyrics/core@0.6.0"
+AMLL_CORE="@applemusic-like-lyrics/core@0.7.2"
 echo "==> npm install $AMLL_CORE"
 (cd "$WORK" && npm install --no-save --ignore-scripts --no-audit --no-fund --legacy-peer-deps --loglevel=error "$AMLL_CORE")
 
