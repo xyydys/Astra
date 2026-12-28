@@ -393,11 +393,13 @@ private struct FoliaEffectMenu: View {
 struct MusicTrackRow: View {
     let track: MusicTrack
     var isCurrent = false
+    /// 收藏 / 历史里用大一号的封面，和其他模块的玻璃卡片行保持一致
+    var coverSize: CGFloat = 46
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: coverSize > 46 ? 14 : 12) {
             Color.clear
-                .frame(width: 46, height: 46)
+                .frame(width: coverSize, height: coverSize)
                 .overlay {
                     if track.cover.isEmpty {
                         AstraIcon("music.note")
@@ -408,14 +410,14 @@ struct MusicTrackRow: View {
                         PosterImage(url: track.cover)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            VStack(alignment: .leading, spacing: 3) {
+                .clipShape(RoundedRectangle(cornerRadius: coverSize > 46 ? 12 : 9, style: .continuous))
+            VStack(alignment: .leading, spacing: coverSize > 46 ? 5 : 3) {
                 Text(track.name)
-                    .font(.body.weight(isCurrent ? .semibold : .regular))
+                    .font(coverSize > 46 ? .headline.weight(isCurrent ? .semibold : .medium) : .body.weight(isCurrent ? .semibold : .regular))
                     .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
                     .lineLimit(1)
                 Text(track.subtitle)
-                    .font(.caption)
+                    .font(coverSize > 46 ? .subheadline : .caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -453,10 +455,14 @@ struct MusicTrackListView: View {
                 Button {
                     player.play(track, in: tracks)
                 } label: {
-                    MusicTrackRow(track: track, isCurrent: player.current?.id == track.id)
+                    // 与番剧 / 影视 / 漫画的收藏、历史一致：每首歌一张交互式液态玻璃卡片
+                    MusicTrackRow(track: track, isCurrent: player.current?.id == track.id, coverSize: 64)
+                        .padding(.vertical, 4)
+                        .libraryGlassCard()
                 }
                 .buttonStyle(.plain)
                 .contextMenu { MusicTrackMenu(track: track) }
+                .libraryGlassListRow()
             }
             .onDelete { offsets in
                 if kind == .favorites { library.removeFavorites(at: offsets) } else { library.removeHistory(at: offsets) }
