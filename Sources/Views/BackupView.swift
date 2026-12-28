@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 备份与恢复：导出全部片源 / 书源 / 音源 / 书架 / 收藏 / 历史 / 设置，或从备份文件导入
+/// 备份与恢复：导出全部片源 / 书源 / 音源 / 书架 / 收藏 / 历史 / 设置，或只导出添加的资源（轻量配置），或从备份文件导入
 struct BackupView: View {
     @EnvironmentObject private var ruleStore: RuleStore
     @State private var backups: [URL] = []
@@ -26,12 +26,17 @@ struct BackupView: View {
                     AstraLabel("导出备份", systemImage: "square.and.arrow.up.on.square")
                 }
                 Button {
+                    export(light: true)
+                } label: {
+                    AstraLabel("导出轻量配置", systemImage: "square.and.arrow.up")
+                }
+                Button {
                     showImporter = true
                 } label: {
                     AstraLabel("从文件导入", systemImage: "square.and.arrow.down.on.square")
                 }
             } footer: {
-                Text("备份包含片源（Kazumi 规则和采集站）、书源、洛雪音源、书架、收藏、观看 / 阅读历史、音乐收藏与播放历史和各项设置；不含图片缓存、离线章节和禁漫密码。导出的文件在「文件 → 我的 iPhone → \(AppBackup.displayName) → 备份」里，也可以长按分享到别处。")
+                Text("备份包含片源（Kazumi 规则和采集站）、书源、洛雪音源、书架、收藏、观看 / 阅读历史、音乐收藏与播放历史和各项设置；不含图片缓存、离线章节和禁漫密码。导出的文件在「文件 → 我的 iPhone → \(AppBackup.displayName) → 备份」里，也可以长按分享到别处。\n\n轻量配置只包含你添加的资源：片源、网盘扩展、猫影视插件、书源、音源和订阅地址；不含登录信息、收藏、历史、书架和设置，订阅地址里的账号密码也会去掉。")
             }
 
             Section {
@@ -99,7 +104,7 @@ struct BackupView: View {
             Button("取消", role: .cancel) {}
             Button("恢复") { restore(item) }
         } message: { item in
-            Text("\(item.name)\n\n\(item.summary.text.isEmpty ? "备份是空的" : item.summary.text)\n\n片源、书源、音源、书架和设置会换成备份里的内容，收藏和历史会合并。恢复前会自动把当前数据另存一份备份。")
+            Text("\(item.name)\n\n\(item.summary.text.isEmpty ? "备份是空的" : item.summary.text)\n\n\(item.archive.restoreNote)")
         }
         .alert("备份", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") { message = nil }
@@ -121,11 +126,11 @@ struct BackupView: View {
         return [date, size].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    private func export() {
+    private func export(light: Bool = false) {
         working = "正在导出…"
         Task {
             do {
-                let url = try await AppBackup.export()
+                let url = try await AppBackup.export(light: light)
                 refresh()
                 let (_, summary) = try await AppBackup.read(url)
                 message = "已导出「\(url.deletingPathExtension().lastPathComponent)」\n\n\(summary.text)"
@@ -156,7 +161,7 @@ struct BackupView: View {
                 _ = try? await AppBackup.export(prefix: "恢复前自动备份")
                 try await AppBackup.restore(item.archive, rules: ruleStore)
                 refresh()
-                message = "已恢复：\(item.summary.text)\n\n之前登录过禁漫的话需要重新登录一次。"
+                message = "已恢复：\(item.summary.text)" + (item.archive.isLight ? "" : "\n\n之前登录过禁漫的话需要重新登录一次。")
             } catch {
                 message = "恢复失败：\(error.localizedDescription)"
             }
