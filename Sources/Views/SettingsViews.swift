@@ -24,27 +24,20 @@ struct SettingsView: View {
     var body: some View {
         List {
             Section {
-                HStack(spacing: 12) {
+                NavigationLink {
+                    PromoListView()
+                } label: {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("更多插件")
                             Text("作者做的其他作品")
                                 .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     } icon: {
                         AstraIcon("sparkles")
-                            .foregroundStyle(.secondary)
                     }
-                    Spacer(minLength: 8)
-                    Text("即将推出")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Color.secondary.opacity(0.14), in: Capsule())
                 }
-                .foregroundStyle(.secondary)
-                .opacity(0.65)
 
                 NavigationLink {
                     DonateView()
@@ -210,7 +203,7 @@ struct SettingsView: View {
             } header: {
                 Text("致谢")
             } footer: {
-                Text("Astra 按 GPL-3.0 协议开源。歌词特效中来自 Folia、AMLL 的部分按 AGPL-3.0 提供，Mineradio 移植部分为 GPL-3.0（名称与视觉设计归其作者所有）；网易云账号接口参考 Kumone（LGPL-3.0）；视频播放内核使用 MPVKit LGPL 版本；字幕字体 Noto Sans SC 为 SIL OFL 1.1；内置 Node.js 运行时基于 nodejs-mobile（MIT）。番剧信息来自 Bangumi，影视推荐来自豆瓣。应用本身不提供任何内容。")
+                Text("Astra 完全免费。歌词特效中来自 Folia、AMLL 的部分按 AGPL-3.0 提供，Mineradio 移植部分为 GPL-3.0（名称与视觉设计归其作者所有）；网易云账号接口参考 Kumone（LGPL-3.0）；视频播放内核使用 MPVKit LGPL 版本；字幕字体 Noto Sans SC 为 SIL OFL 1.1；内置 Node.js 运行时基于 nodejs-mobile（MIT）。番剧信息来自 Bangumi，影视推荐来自豆瓣。应用本身不提供任何内容。")
             }
         }
         .navigationTitle("我的")

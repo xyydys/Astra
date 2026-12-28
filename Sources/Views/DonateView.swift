@@ -132,7 +132,7 @@ struct DonateView: View {
                     .font(.title3.weight(.semibold))
                     .multilineTextAlignment(.center)
 
-                Text("Astra 完全免费且开源。如果它陪你度过了不少时光，欢迎请作者喝杯咖啡。")
+                Text("Astra 完全免费。如果它陪你度过了不少时光，欢迎请作者喝杯咖啡。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
