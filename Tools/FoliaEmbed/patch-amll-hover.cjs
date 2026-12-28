@@ -12,7 +12,7 @@ root.walkRules(rule => {
     if (rule.selector.includes(':hover')) hoverRules.push(rule);
 });
 
-// AMLL 0.6.0 has two: the row highlight and the container-wide removal of blur.
+// AMLL 0.6.0–0.7.2 have two: the row highlight and the container-wide removal of blur.
 // Fail loudly if an upgrade changes them, so touch devices don't silently regress.
 if (hoverRules.length !== 2 ||
     !hoverRules.some(rule => rule.nodes.some(node => node.prop === 'filter' && node.important)) ||
