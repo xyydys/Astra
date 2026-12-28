@@ -178,6 +178,15 @@ final class UZStore: ObservableObject {
         Self.replaceEnvSnapshot(env)
     }
 
+    /// 从备份恢复后重新读盘（不然还是内存里的旧列表，下次保存会把恢复的内容盖掉）
+    func reloadFromDisk() {
+        resetRuntime()
+        Self.storageLock.lock()
+        Self.storageCache = nil
+        Self.storageLock.unlock()
+        load()
+    }
+
     private func save() {
         let snapshot = Snapshot(extensions: extensions, subscriptions: subscriptions)
         if let data = try? JSONEncoder().encode(snapshot) {

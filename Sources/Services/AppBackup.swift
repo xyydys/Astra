@@ -4,6 +4,7 @@ import Foundation
 /// - Application Support 里的数据文件原样打包（收藏 / 历史库、旧版 SwiftData 数据库和书源引擎的运行缓存除外）
 /// - 收藏 / 观看历史逐条导出，导入时按条目合并
 /// - 设置取 UserDefaults 里本 App 自己的键
+/// 轻量配置是同一种文件，只装自己添加的资源（范围见 LightBackup），不含登录信息、收藏、历史和设置。
 /// 备份文件放在 Documents/备份，开了文件共享，能在「文件」App 里看到。
 enum AppBackup {
     static let format = "astra-backup"
@@ -21,6 +22,17 @@ enum AppBackup {
         var defaults: Data?
         var favorites: [Favorite]
         var records: [Record]
+        /// 轻量配置是 LightBackup.kind，全量备份没有这一项
+        var kind: String?
+
+        var isLight: Bool { kind == LightBackup.kind }
+
+        /// 恢复前的确认框里说明会改动什么
+        var restoreNote: String {
+            isLight
+                ? "这是轻量配置：上面列出的几类资源会换成文件里的内容，收藏、历史、书架、设置和登录状态不变。恢复前会自动把当前数据另存一份备份。"
+                : "片源、书源、音源、书架和设置会换成备份里的内容，收藏和历史会合并。恢复前会自动把当前数据另存一份备份。"
+        }
     }
 
     struct Favorite: Codable, Sendable {
@@ -54,6 +66,8 @@ enum AppBackup {
     /// 备份里各类数据的数量（导入前给用户确认）
     struct Summary: Sendable {
         var sources = 0
+        var uzExtensions = 0
+        var catSites = 0
         var bookSources = 0
         var bookshelf = 0
         var musicSources = 0
@@ -65,7 +79,7 @@ enum AppBackup {
 
         var text: String {
             [
-                ("片源", sources), ("书源", bookSources), ("书架", bookshelf), ("音源", musicSources),
+                ("片源", sources), ("网盘扩展", uzExtensions), ("猫影视站点", catSites), ("书源", bookSources), ("书架", bookshelf), ("音源", musicSources),
                 ("收藏", favorites), ("观看 / 阅读历史", records), ("音乐收藏", musicFavorites),
                 ("播放历史", musicHistory), ("设置项", settings),
             ]
@@ -78,11 +92,13 @@ enum AppBackup {
     enum BackupError: LocalizedError {
         case invalid
         case newer
+        case nothingToExport
 
         var errorDescription: String? {
             switch self {
             case .invalid: return "这不是 Astra 的备份文件"
             case .newer: return "这个备份来自更新版本的 Astra，请先更新 App 再导入"
+            case .nothingToExport: return "还没有添加过片源、书源或音源"
             }
         }
     }
@@ -147,7 +163,7 @@ enum AppBackup {
         return domain.filter { !isSystemKey($0.key) }
     }
 
-    private static func collectFiles() throws -> [String: Data] {
+    private static func collectFiles(where include: (String) -> Bool = { _ in true }) throws -> [String: Data] {
         let root = supportDirectory.standardizedFileURL
         var files: [String: Data] = [:]
         guard let enumerator = FileManager.default.enumerator(
@@ -159,7 +175,7 @@ enum AppBackup {
             let path = url.standardizedFileURL.path
             guard path.hasPrefix(root.path + "/") else { continue }
             let relative = String(path.dropFirst(root.path.count + 1))
-            guard !shouldSkip(relative) else { continue }
+            guard !shouldSkip(relative), include(relative) else { continue }
             files[relative] = try Data(contentsOf: url)
         }
         return files
@@ -167,23 +183,29 @@ enum AppBackup {
 
     // MARK: 导出
 
-    /// 导出当前数据，返回 Documents/备份 里的文件
+    /// 导出当前数据，返回 Documents/备份 里的文件。light：只导出自己添加的资源
     @MainActor
-    static func export(prefix: String? = nil) async throws -> URL {
-        let favorites = WatchLibrary.shared.favorites.map { Favorite($0) }
-        let records = WatchLibrary.shared.records.map { Record($0) }
-        let defaults = try? PropertyListSerialization.data(fromPropertyList: appDefaults(), format: .binary, options: 0)
+    static func export(prefix: String? = nil, light: Bool = false) async throws -> URL {
+        let favorites = light ? [] : WatchLibrary.shared.favorites.map { Favorite($0) }
+        let records = light ? [] : WatchLibrary.shared.records.map { Record($0) }
+        let values = light ? LightBackup.clean(defaults: appDefaults()) : appDefaults()
+        let defaults = try? PropertyListSerialization.data(fromPropertyList: values, format: .binary, options: 0)
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let bundleID = Bundle.main.bundleIdentifier ?? ""
         let stamp = DateFormatter()
         stamp.locale = Locale(identifier: "en_US_POSIX")
         stamp.dateFormat = "yyyy-MM-dd HHmmss"
-        let name = "\(prefix ?? displayName + " 备份") \(stamp.string(from: Date())).json"
+        let name = "\(prefix ?? displayName + (light ? " 轻量配置" : " 备份")) \(stamp.string(from: Date())).json"
 
         return try await Task.detached(priority: .userInitiated) {
+            let files = light
+                ? LightBackup.clean(try collectFiles(where: LightBackup.includes))
+                : try collectFiles()
+            if light, files.isEmpty { throw BackupError.nothingToExport }
             let archive = Archive(
                 format: format, version: version, createdAt: Date(), appVersion: appVersion, bundleID: bundleID,
-                files: try collectFiles(), defaults: defaults, favorites: favorites, records: records
+                files: files, defaults: defaults, favorites: favorites, records: records,
+                kind: light ? LightBackup.kind : nil
             )
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
@@ -216,6 +238,8 @@ enum AppBackup {
         }
         var summary = Summary()
         summary.sources = (json("rules.json") as? [Any])?.count ?? 0
+        summary.uzExtensions = LightBackup.count(archive.files[LightBackup.uzList], key: "extensions")
+        summary.catSites = LightBackup.count(archive.files[LightBackup.catState], key: "sites")
         summary.bookSources = (json("Novel/book-sources.json") as? [Any])?.count ?? 0
         // 书架是 [Int: NovelBook]，JSONEncoder 编成「键, 值, 键, 值」的数组
         switch json("Novel/library.json") {
@@ -230,7 +254,7 @@ enum AppBackup {
         }
         summary.favorites = archive.favorites.count
         summary.records = archive.records.count
-        if let data = archive.defaults,
+        if !archive.isLight, let data = archive.defaults,
            let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
             summary.settings = dict.count
         }
@@ -240,7 +264,9 @@ enum AppBackup {
     /// 恢复：数据文件和设置以备份为准，收藏 / 历史按条目合并（同一条保留较新的）
     @MainActor
     static func restore(_ archive: Archive, rules: RuleStore) async throws {
-        let files = archive.files
+        let light = archive.isLight
+        // 轻量配置只认白名单里的内容，导入别人给的文件时也不会动到其他数据
+        let files = light ? archive.files.filter { LightBackup.includes($0.key) } : archive.files
         try await Task.detached(priority: .userInitiated) {
             let root = supportDirectory.standardizedFileURL
             for (relative, content) in files {
@@ -250,24 +276,31 @@ enum AppBackup {
                 try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try content.write(to: target, options: .atomic)
             }
+            // 插件包换了、新的不带配置文件时，旧配置不能留着
+            if files[LightBackup.catScript] != nil, files[LightBackup.catConfig] == nil {
+                try? FileManager.default.removeItem(at: root.appendingPathComponent(LightBackup.catConfig))
+            }
         }.value
 
         if let data = archive.defaults,
            let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
-            for (key, value) in dict where !isSystemKey(key) {
+            for (key, value) in dict where !isSystemKey(key) && (!light || LightBackup.defaultsKeys.contains(key)) {
                 UserDefaults.standard.set(value, forKey: key)
             }
         }
+
+        rules.reload()
+        UZStore.shared.reloadFromDisk()
+        CatStore.shared.reloadFromDisk()
+        await BookSourceStore.shared.reload()
+        LXSourceStore.shared.reload()
+        guard !light else { return }
 
         WatchLibrary.shared.merge(
             favorites: archive.favorites.map(\.model),
             records: archive.records.map(\.model)
         )
-
-        rules.reload()
-        await BookSourceStore.shared.reload()
         NovelLibrary.shared.reload()
-        LXSourceStore.shared.reload()
         MusicLibrary.shared.reload()
         ReaderSettingsStore.shared.reload()
         ReaderBackground.shared.reload()
