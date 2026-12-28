@@ -70,10 +70,21 @@ final class CatStore: ObservableObject {
     private var noSearchAtLaunch: Set<String> = []
 
     private init() {
+        readFromDisk()
+    }
+
+    private func readFromDisk() {
         if let data = try? Data(contentsOf: Self.stateURL), let value = try? JSONDecoder().decode(Saved.self, from: data) {
             saved = value
         }
         noSearchAtLaunch = saved.noSearch
+    }
+
+    /// 从备份恢复后重新读盘；插件包下次用到时重新载入
+    func reloadFromDisk() {
+        readFromDisk()
+        detailCache = [:]
+        status = .idle
     }
 
     // MARK: 文件

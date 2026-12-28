@@ -124,7 +124,7 @@ struct RootView: View {
             Button("取消", role: .cancel) {}
             Button("恢复") { restore(item) }
         } message: { item in
-            Text("\(item.name)\n\n\(item.summary.text.isEmpty ? "备份是空的" : item.summary.text)\n\n片源、书源、音源、书架和设置会换成备份里的内容，收藏和历史会合并。恢复前会自动把当前数据另存一份备份。")
+            Text("\(item.name)\n\n\(item.summary.text.isEmpty ? "备份是空的" : item.summary.text)\n\n\(item.archive.restoreNote)")
         }
         .background {
             HiddenWebViewHost(webView: XPathEngine.shared.webView)
